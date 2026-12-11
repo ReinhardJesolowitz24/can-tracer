@@ -48,31 +48,33 @@ INT_1  CE_1  SCLK_1  MOSI_1  MISO_1  |  INT_0  CE_0  SCLK_0  MOSI_0  MISO_0  |  
 \________ channel CAN_1 _________/      \________ channel CAN_0 _________/        supply
 ```
 
-Display board, two PH2.0 12-pin headers on the lower edge (left to right):
+Display board, two PH2.0 12-pin headers (pin order as printed, from one end to the other):
 
 ```
-left header:   3V3  GND  IO2  IO3  IO4  IO5  IO28  IO29  IO30  IO31  IO34  IO36
-right header:  BAT  GND  3V3  VO4  GND  IO46 IO47  IO48  IO49  IO50  IO51  IO52
+header "3V3 … IO36":   3V3  GND  IO2  IO3  IO4  IO5  IO28  IO29  IO30  IO31  IO34  IO36
+header "BAT … IO52":   BAT  GND  3V3  VO4  GND  IO46 IO47  IO48  IO49  IO50  IO51  IO52
 ```
 
-Display board, CAN connector (PH2.0 4-pin, left edge): `5V  GND  H  L` (5V = board 5 V from USB).
+Display board, CAN connector (PH2.0 4-pin): `5V  GND  H  L` (5V = board 5 V from USB).
 
 ### Wiring (12 wires)
+
+![Wiring between display board and HAT](docs/wiring.svg)
 
 | HAT (yellow header) | Display board | Header | Function |
 |---|---|---|---|
 | **5V** | **5V** | 4-pin CAN connector, pin "5V" | supply of the HAT (incl. its isolated DC/DC converter) – **required** |
-| **GND** | **GND** | right, 2nd pin (next to BAT) | common ground – **required** |
-| SCLK_0 | IO51 | right | CAN_0 SPI clock |
-| MOSI_0 | IO52 | right | CAN_0 data P4 → HAT |
-| MISO_0 | IO50 | right | CAN_0 data HAT → P4 |
-| CE_0 | IO49 | right | CAN_0 chip select (active low) |
-| INT_0 | IO34 | left | CAN_0 interrupt (active low) |
-| SCLK_1 | IO28 | left | CAN_1 SPI clock |
-| MOSI_1 | IO29 | left | CAN_1 data P4 → HAT |
-| MISO_1 | IO30 | left | CAN_1 data HAT → P4 |
-| CE_1 | IO31 | left | CAN_1 chip select (active low) |
-| INT_1 | IO5 | left | CAN_1 interrupt (active low) |
+| **GND** | **GND** | "BAT … IO52", 2nd pin (next to BAT) | common ground – **required** |
+| SCLK_0 | IO51 | "BAT … IO52" | CAN_0 SPI clock |
+| MOSI_0 | IO52 | "BAT … IO52" | CAN_0 data P4 → HAT |
+| MISO_0 | IO50 | "BAT … IO52" | CAN_0 data HAT → P4 |
+| CE_0 | IO49 | "BAT … IO52" | CAN_0 chip select (active low) |
+| INT_0 | IO34 | "3V3 … IO36" | CAN_0 interrupt (active low) |
+| SCLK_1 | IO28 | "3V3 … IO36" | CAN_1 SPI clock |
+| MOSI_1 | IO29 | "3V3 … IO36" | CAN_1 data P4 → HAT |
+| MISO_1 | IO30 | "3V3 … IO36" | CAN_1 data HAT → P4 |
+| CE_1 | IO31 | "3V3 … IO36" | CAN_1 chip select (active low) |
+| INT_1 | IO5 | "3V3 … IO36" | CAN_1 interrupt (active low) |
 
 - No 3V3 wire to the HAT: the yellow header has no 3V3 pin, the HAT generates its logic supply from 5 V.
 - From the 4-pin CAN connector of the display board **only the 5V pin** is used. **Leave L, H and GND
@@ -80,18 +82,78 @@ Display board, CAN connector (PH2.0 4-pin, left edge): `5V  GND  H  L` (5V = boa
   ground would bypass the isolation of the HAT.
 - Insulate unused wire ends of the supplied cables, especially **BAT, 3V3 and VO4** – loose Dupont
   ends can cause short circuits.
+- Keep the SPI wires short; the firmware runs SPI at 10 MHz.
 - The pin assignment is defined in `main/mcp2518fd.c` (table `s_pins`). If you wire differently,
   change only this table.
 
 ### Jumpers on the HAT
 
-| Jumper | Setting | Reason |
+| Jumper | Setting | Short reason |
 |---|---|---|
-| **VIOA** (3V3A / 5VA) | **3V3A** | logic level towards the P4. **The ESP32-P4 is not 5 V tolerant** – with 5V, 4.7 V was measured on INT_1. |
-| **VIOB** (3V3B / 5VB) | **3V3B** | same as VIOA for the second signal set |
-| **120R** at CAN_0 / CAN_1 | ON or OFF | termination: ON only if the tracer is one end of the bus (the bus must have exactly 2×120 Ω = 60 Ω) |
+| **VIOA** (3V3A / VIOA / 5VA) | **3V3A** | logic level of channel CAN_0 towards the P4 |
+| **VIOB** (3V3B / VIOB / 5VB) | **3V3B** | logic level of channel CAN_1 towards the P4 |
+| **120R** next to the CAN_0 terminal | ON or OFF | termination of CAN_0, see below |
+| **120R** next to the CAN_1 terminal | ON or OFF | termination of CAN_1, see below |
 
-**Set VIOA/VIOB to 3V3 before the first power-on.** The DC8~28V terminal of the HAT stays unused.
+**Set VIOA and VIOB to 3V3 before the first power-on.** The DC8~28V terminal of the HAT stays unused.
+
+#### VIOA / VIOB: 3.3 V, never 5 V
+
+How the HAT is built: the MCP2518FD controllers sit on the P4 side and talk SPI directly with the P4.
+The galvanic isolation is between controller and transceiver (digital isolator NSi8142 for TX/RX,
+isolated DC/DC converter B0505LS for the bus side). VIOA and VIOB select the logic voltage of the
+controller side, i.e. the high level of **MISO_x and INT_x, which drive P4 pins directly**.
+
+- **3V3:** high level 3.3 V – matches the P4. The HAT generates the 3.3 V itself from the 5V wire;
+  no 3V3 wire is needed (measured: INT_1 = 3.3 V).
+- **5V:** the outputs try to drive 5 V. The ESP32-P4 GPIOs are not 5 V tolerant (absolute maximum
+  about VDD + 0.3 V ≈ 3.6 V, see the ESP32-P4 datasheet). In our setup the jumpers were on 5V at first and
+  **4.7 V** was measured on INT_1: the P4's clamp diodes conduct permanently.
+  **It works anyway – that is what makes it dangerous.** The diodes are made for short spikes, not for
+  continuous current; such a pin can fail after months, and the cause is then hard to find.
+- **Assignment verified:** changing VIOB changed INT_1 from 4.7 V to 3.3 V, so VIOB = CAN_1 and VIOA = CAN_0.
+- **Check after setting the jumpers:** power on, measure INT_0 and INT_1 against GND on the yellow header
+  (the line is high while idle). Expected about 3.3 V. Anything clearly above 3.6 V means a jumper is on 5V.
+- Set **both** jumpers to 3V3, even if you use only one channel: both MISO lines and both INT lines are
+  wired to the P4.
+
+#### 120R: termination
+
+A CAN bus needs **exactly two 120 Ω terminators, one at each physical end of the cable**.
+Measured between CAN_H and CAN_L this gives **60 Ω**. Each channel of the HAT has its own 120R jumper.
+
+![When to set the 120R jumper](docs/termination.svg)
+
+| Situation | 120R |
+|---|---|
+| Tracer is one end of the bus, e.g. a bench with one ECU (the ECU or its harness is the other end) | **ON** |
+| Tracer replaces the terminator of another tool at the end of the cable (remove that terminator) | **ON** |
+| Tracer is connected to an already terminated bus (vehicle, HIL, two terminated nodes) | **OFF**, short stub |
+| Both HAT channels on the same bus | at most **one** of the two jumpers ON |
+
+**Check with an ohmmeter** between CAN_H and CAN_L with all devices switched off
+(a powered bus falsifies the reading):
+
+| Reading | Meaning |
+|---|---|
+| **≈ 60 Ω** (about 50 … 65 Ω) | correct – two terminators. ISO 11898-2 allows about 100 … 130 Ω per terminator, plus a little cable resistance. |
+| ≈ 120 Ω | only one terminator – one is missing |
+| ≈ 40 Ω | three terminators – one too many, e.g. 120R ON on a bus that is already terminated |
+
+What wrong termination looks like: missing termination gives reflections and unclean edges –
+frames are lost or error frames appear, the faster CAN FD data phase is affected first, and an ECU may
+recognise wake-up frames only sometimes. Too much termination lowers the differential voltage and the
+noise margin.
+
+The 4-pin CAN connector of the display board has its own 120 Ω (solder bridge "NC 120R / CAN" on the
+display board). It does not matter here because H and L of that connector stay unconnected.
+
+#### Listen-only on a bench with one ECU
+
+By default the tracer is listen-only and does not acknowledge frames. If the ECU is the only other
+node on the bus, nobody sends an ACK: the ECU repeats its frames and goes error-passive. Either add
+another acknowledging node (e.g. a CAN interface) or allow the active mode in the profile
+(`[active] enabled = yes`), which makes the tracer acknowledge frames and send a keep-alive message.
 
 ### Bus side
 
