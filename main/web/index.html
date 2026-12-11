@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CAN-Tracer</title>
+<style>
+  :root { --bg:#16191d; --pa:#1f2328; --li:#2c3138; --tx:#e6e6e6; --dim:#8a9099;
+          --acc:#4fa3ff; --chg:#ff9a3c; --act:#d84040; --ok:#3fa05a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.4 system-ui, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--tx); }
+  header { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; padding:10px 14px;
+           background:var(--pa); border-bottom:1px solid var(--li); position:sticky; top:0; z-index:2; }
+  header h1 { font-size:17px; margin:0 8px 0 0; }
+  .badge { padding:2px 8px; border-radius:10px; background:var(--li); font-size:12px; white-space:nowrap; }
+  .badge.act { background:var(--act); }  .badge.err { background:var(--act); }  .badge.ok { background:var(--ok); }
+  .sp { flex:1; }
+  input, button { font:inherit; color:var(--tx); background:var(--li); border:1px solid #444b54;
+                  border-radius:6px; padding:4px 10px; }
+  button { cursor:pointer; }  button.on { background:var(--chg); color:#000; }
+  main { display:grid; grid-template-columns:minmax(0,3fr) minmax(0,2fr); gap:12px; padding:12px; }
+  @media (max-width:900px) { main { grid-template-columns:1fr; } }
+  section { background:var(--pa); border:1px solid var(--li); border-radius:8px; overflow:auto; }
+  section h2 { font-size:14px; margin:0; padding:8px 10px; border-bottom:1px solid var(--li); color:var(--dim); }
+  table { border-collapse:collapse; width:100%; }
+  th, td { padding:3px 8px; text-align:left; white-space:nowrap; }
+  th { position:sticky; top:0; background:var(--pa); color:var(--dim); font-weight:600; border-bottom:1px solid var(--li); }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  .mono { font-family:Consolas, "Courier New", monospace; }
+  tbody tr { cursor:pointer; }
+  tbody tr:hover { background:#262b31; }
+  tr.sel { background:#24364d !important; }
+  tr.alt td { color:var(--dim); }
+  .nm { color:var(--acc); }
+  .c { color:var(--chg); }
+  .data { white-space:normal; word-break:break-all; max-width:380px; }
+  #detail .kopf { padding:8px 10px; border-bottom:1px solid var(--li); }
+  #detail .leer { padding:16px 10px; color:var(--dim); }
+  footer { padding:0 14px 12px; color:var(--dim); font-size:12px; }
+  section.voll { grid-column:1 / -1; }
+  section h2 .rechts { float:right; font-weight:400; }
+  #logs a { color:var(--acc); }
+  .rec { color:var(--act); font-weight:600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CAN-Tracer</h1>
+  <span id="prof" class="badge">–</span>
+  <span id="akt" class="badge" hidden>AKTIV (sendet)</span>
+  <span id="ids" class="badge">IDs: –</span>
+  <span id="upt" class="badge">Laufzeit: –</span>
+  <span id="lat" class="badge">Antwort: –</span>
+  <span class="sp"></span>
+  <input id="filt" placeholder="Filter ID / Name" size="16">
+  <button id="pause" title="Anzeige anhalten (der Tracer zeichnet weiter auf)">Pause</button>
+</header>
+<main>
+  <section>
+    <h2>Botschaften</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Name</th><th class="num">Len</th><th>Daten</th>
+        <th class="num">Δt [ms]</th><th class="num">Anzahl</th><th class="num">Alter [s]</th></tr></thead>
+      <tbody id="tb"></tbody>
+    </table>
+  </section>
+  <section id="detail">
+    <h2>Signale</h2>
+    <div id="dk" class="leer">Zeile links anklicken, um die Signale einer Botschaft zu sehen.</div>
+    <table id="dt" hidden>
+      <thead><tr><th>Signal</th><th>Wert</th><th class="num">Rohwert</th></tr></thead>
+      <tbody id="db"></tbody>
+    </table>
+  </section>
+  <section id="logs" class="voll">
+    <h2>Aufzeichnungen (SD-Karte)
+      <span class="rechts"><span id="sdinfo"></span> &nbsp; <button id="lrefr">Aktualisieren</button></span></h2>
+    <div id="lk" class="leer" style="padding:10px;color:var(--dim)">–</div>
+    <table id="lt" hidden>
+      <thead><tr><th>Datei</th><th class="num">Größe</th><th></th></tr></thead>
+      <tbody id="lb"></tbody>
+    </table>
+  </section>
+</main>
+<footer>Nur lesend: über diese Seite wird nichts auf den CAN-Bus gesendet und nichts umgeschaltet.
+  Grau = länger nicht empfangen. Orange = Wert hat sich in der letzten Sekunde geändert.
+  Während eines Downloads pausiert die Live-Anzeige kurz (der Tracer selbst zeichnet weiter auf).</footer>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const HOLD = 1000;                       // ms Nachleuchten geaenderter Werte
+let paused = false, sel = null;          // sel = {id, ext}
+const lastBytes = {}, chgBytes = {};     // je ID: letzte Bytes / Zeitpunkt der letzten Aenderung je Byte
+const lastSig = {}, chgSig = {};         // je Signal: letzter Wert / Aenderungszeit
+
+const key = (id, ext) => id + (ext ? "x" : "");
+
+async function getJson(url) {
+  const t0 = performance.now();
+  const r = await fetch(url, { cache: "no-store" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  const j = await r.json();
+  $("lat").textContent = "Antwort: " + Math.round(performance.now() - t0) + " ms";
+  $("lat").className = "badge";
+  return j;
+}
+function verbindungWeg(e) {
+  $("lat").textContent = "keine Verbindung"; $("lat").className = "badge err";
+}
+
+function hexBytes(k, hex, now) {
+  const b = hex.match(/../g) || [], prev = lastBytes[k], chg = chgBytes[k] || (chgBytes[k] = []);
+  let out = "";
+  for (let i = 0; i < b.length; i++) {
+    if (prev && prev[i] !== undefined && prev[i] !== b[i]) chg[i] = now;
+    out += (now - (chg[i] || 0) < HOLD ? '<span class="c">' + b[i] + "</span>" : b[i]) + " ";
+  }
+  lastBytes[k] = b;
+  return out;
+}
+
+function zeigeIds(j) {
+  $("prof").textContent = j.profile;
+  $("akt").hidden = !j.active; $("akt").className = "badge act";
+  $("ids").textContent = "IDs: " + j.n;
+  $("upt").textContent = "Laufzeit: " + Math.floor(j.uptime_ms / 1000) + " s";
+  const f = $("filt").value.trim().toLowerCase(), now = performance.now();
+  let h = "";
+  for (const c of j.ids) {
+    const k = key(c.id, c.ext), name = c.name || "";
+    const data = hexBytes(k, c.data, now);           // auch gefilterte IDs mitverfolgen
+    if (f && !(c.id.toLowerCase().includes(f) || name.toLowerCase().includes(f))) continue;
+    const alt = c.age_ms > Math.max(3 * c.dt_ms, 1500);
+    const cls = (alt ? "alt" : "") + (sel && sel.id === c.id && sel.ext === c.ext ? " sel" : "");
+    h += `<tr class="${cls}" data-id="${c.id}" data-ext="${c.ext ? 1 : 0}">` +
+         `<td class="mono">${c.id}${c.ext ? " x" : ""}${c.fd ? " FD" : ""}</td>` +
+         `<td class="nm">${esc(name)}</td><td class="num">${c.len}</td>` +
+         `<td class="mono data">${data}</td><td class="num">${c.dt_ms.toFixed(1)}</td>` +
+         `<td class="num">${c.count}</td><td class="num">${(c.age_ms / 1000).toFixed(1)}</td></tr>`;
+  }
+  $("tb").innerHTML = h;
+}
+
+function zeigeFrame(j) {
+  const now = performance.now(), k = key(j.id, j.ext);
+  $("dk").className = "kopf";
+  $("dk").innerHTML = `<b class="mono">${j.id}</b> <span class="nm">${esc(j.name || "")}</span>` +
+    ` &nbsp; Len ${j.len} &nbsp; Δt ${j.dt_ms.toFixed(1)} ms &nbsp; Anzahl ${j.count}<br>` +
+    `<span class="mono">${(j.data.match(/../g) || []).join(" ")}</span>` +
+    (j.dbc ? "" : `<br><span style="color:var(--dim)">keine Signalbeschreibung (DBC) für diese Botschaft / dieses Profil</span>`);
+  let h = "";
+  for (const s of j.signals) {
+    const sk = k + "/" + s.n;
+    if (lastSig[sk] !== undefined && lastSig[sk] !== s.v) chgSig[sk] = now;
+    lastSig[sk] = s.v;
+    const c = now - (chgSig[sk] || 0) < HOLD ? ' class="c"' : "";
+    h += `<tr><td>${esc(s.n)}</td><td${c}>${esc(s.v)}</td><td class="num mono">${s.raw}</td></tr>`;
+  }
+  $("db").innerHTML = h;
+  $("dt").hidden = !j.signals.length;
+}
+
+// Abfrage-Schleifen: naechste Anfrage erst nach Antwort (kein Stau bei langsamer Verbindung)
+async function loopIds() {
+  if (!paused) { try { zeigeIds(await getJson("/api/ids")); } catch (e) { verbindungWeg(e); } }
+  setTimeout(loopIds, 1000);
+}
+async function loopFrame() {
+  if (!paused && sel) {
+    try { zeigeFrame(await getJson(`/api/frame?id=${sel.id}&ext=${sel.ext ? 1 : 0}`)); }
+    catch (e) { verbindungWeg(e); }
+  }
+  setTimeout(loopFrame, 500);
+}
+
+// Aufzeichnungen: nur auf Knopfdruck / beim Laden abfragen (SD-Zugriff nicht im Sekundentakt)
+function groesse(b) {
+  return b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : b >= 1024 ? (b / 1024).toFixed(0) + " KB" : b + " B";
+}
+async function ladeLogs() {
+  $("lk").hidden = false; $("lk").textContent = "lädt …";
+  try {
+    const j = await getJson("/api/logs");
+    if (!j.mounted) { $("lk").textContent = "Keine SD-Karte eingebunden (Karte gesteckt? FAT32?)."; $("lt").hidden = true; $("sdinfo").textContent = ""; return; }
+    $("sdinfo").textContent = `frei ${(j.free_mb / 1024).toFixed(1)} von ${(j.total_mb / 1024).toFixed(1)} GB`;
+    const files = j.files.sort((a, b) => b.name.localeCompare(a.name));   // neueste zuerst
+    let h = "";
+    for (const f of files) {
+      const laeuft = j.active === f.name;
+      h += `<tr><td class="mono">${esc(f.name)}</td><td class="num">${groesse(f.size)}</td><td>` +
+           (laeuft ? `<span class="rec">Aufnahme läuft</span>`
+                   : `<a href="/log/${encodeURIComponent(f.name)}" download>herunterladen</a>`) + `</td></tr>`;
+    }
+    $("lb").innerHTML = h;
+    $("lt").hidden = !files.length;
+    $("lk").hidden = !!files.length;
+    $("lk").textContent = "Noch keine Aufzeichnungen (am Tracer „Log“ drücken).";
+  } catch (e) { $("lk").textContent = "Fehler beim Laden der Liste: " + e.message; }
+}
+$("lrefr").addEventListener("click", ladeLogs);
+
+$("tb").addEventListener("click", ev => {
+  const tr = ev.target.closest("tr"); if (!tr) return;
+  sel = { id: tr.dataset.id, ext: tr.dataset.ext === "1" };
+  for (const r of $("tb").rows) r.classList.toggle("sel", r === tr);
+  $("db").innerHTML = ""; $("dk").textContent = "lädt …";
+});
+$("pause").addEventListener("click", () => {
+  paused = !paused;
+  $("pause").textContent = paused ? "Weiter" : "Pause";
+  $("pause").classList.toggle("on", paused);
+});
+loopIds(); loopFrame(); ladeLogs();
+</script>
+</body>
+</html>

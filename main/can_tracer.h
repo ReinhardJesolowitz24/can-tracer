@@ -1,0 +1,80 @@
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
+
+// Backend-Auswahl:
+//   0 = P4-internes TWAI (nur Classic CAN) -> can_tracer.c
+//   1 = externer MCP2518FD ueber SPI (CAN FD, Waveshare 2-CH CAN FD HAT) -> mcp2518fd.c
+#define USE_MCP2518FD 1
+
+// Ein empfangener Frame: ISR -> Ingest-Task
+typedef struct {
+    uint32_t id;
+    bool     ext : 1;    // 29-bit Extended?
+    bool     fd  : 1;    // CAN-FD-Frame?
+    // 10.12.2026: Verlust-Markierungen fuer "# VERLUST:"-Zeilen im SD-Trace (Groesse bleibt 80 B)
+    bool     lost_hw : 1;   // Chip-FIFO-Ueberlauf erkannt, unmittelbar bevor dieser Frame gelesen wurde
+    uint8_t  len;        // 0..64 (entpackte DLC)
+    uint16_t lost_q;     // so viele Frames fehlen DIREKT VOR diesem (Queue voll), saettigt bei 65535
+    uint8_t  data[64];
+    int64_t  ts_us;      // Empfangszeit (esp_timer)
+} can_trace_t;
+_Static_assert(sizeof(can_trace_t) == 80, "can_trace_t-Groesse (Queue/Ringpuffer) unveraendert halten");
+
+extern QueueHandle_t     g_can_rx_q;    // Ring-Buffer Richtung UI
+extern volatile uint32_t g_can_drops;   // verworfene Frames (Queue voll)
+extern volatile uint32_t g_can_hw_ovf;  // Controller-FIFO-Ueberlaeufe (Ereignisse; 0 beim TWAI-Backend)
+
+void can_tracer_start(void);
+
+// --- Bus-Profile (zur Laufzeit umschaltbar). 11.12.2026: Inhalt kommt von der SD-Karte (DBC1.CFG/DBC2.CFG,
+//     can_cfg.h); Startprofil aus TRACER.CFG.
+typedef enum {
+    CAN_PROFILE_1 = 0,
+    CAN_PROFILE_2 = 1,
+    CAN_PROFILE_COUNT
+} can_profile_t;
+
+void          can_tracer_set_profile(can_profile_t p);   // asynchron, wirkt nach wenigen ms
+can_profile_t can_tracer_get_profile(void);              // aktuell AKTIVES Profil
+const char   *can_tracer_profile_name(can_profile_t p);  // Knopftext aus der Konfiguration
+
+// --- Kanal (HAT CAN_0 / CAN_1): immer nur EIN Kanal aktiv, Umschalten = SPI-Pins umschalten.
+//     Start: CAN_0. Der nicht gewaehlte Chip wird per SPI-Reset in den Configuration-Mode gesetzt
+//     (nimmt nicht am Bus teil), seine Pins werden freigegeben (hochohmig mit Pull-up).
+#define CAN_CH_COUNT  2
+//     Startkanal: TRACER.CFG (start_channel).
+void can_tracer_set_channel(int ch);     // asynchron, wirkt nach wenigen ms; gesperrt im Aktiv-Modus
+int  can_tracer_get_channel(void);       // aktuell AKTIVER Kanal (0/1)
+bool can_tracer_channel_ok(void);        // SPI-/Init-Pruefung des aktiven Kanals bestanden
+
+// --- Aktiv-Modus (Default AUS): Tracer ACKt Frames und sendet zyklisch eine Keep-Alive-Botschaft,
+//     damit ein einzelnes Steuergeraet ohne Restbus wach bleibt. Nur erlaubt, wenn das aktive Profil
+//     einen gueltigen Abschnitt [active] hat (ID, Zyklus, Nutzdaten aus der Konfiguration).
+void can_tracer_set_active(bool on);                     // asynchron, wirkt nach wenigen ms
+bool can_tracer_get_active(void);                        // tatsaechlich aktiv (Chip im Normal-Mode)
+void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail);
+
+// --- Diagnose fuer WLAN (/api/ids), 08.12.2026: Werte der 1-s-Diagnose (kein SPI-Zugriff im Aufrufer)
+typedef struct {
+    uint64_t rx;        // empfangene Frames seit Start (10.12.2026: 64 Bit)
+    uint32_t isr;       // INT-Flanken
+    uint8_t  rec, tec;  // Empfangs-/Sendefehlerzaehler
+    uint8_t  flags;     // C1TREC Bits 16..23 (EWARN/RXWARN/TXWARN/RXBP/TXBP/TXBO)
+    bool     ch_ok;     // SPI-/Init-Pruefung des aktiven Kanals
+    // 10.12.2026 Hardware-Zeitstempel (MCP2518FD): Abgleich mit esp_timer
+    bool     ts_hw;        // Zeitstempel kommen vom CAN-Chip
+    int32_t  ts_err_us;    // letzte Abweichung Chip-Zeitbasis <-> esp_timer vor Korrektur
+    uint32_t ts_resync;    // harte Neuabgleiche (1 je Init/Kanalwechsel normal)
+    uint32_t ts_fallback;  // Frames mit Ersatz-Zeitstempel (unplausibel) - soll 0 sein
+    uint32_t ts_back;      // auf Vorgaenger angehobene Zeitstempel (waeren rueckwaerts) - soll 0 sein
+    uint32_t ts_torn;      // verworfene Abgleich-Messungen (TBC beim SPI-Lesen zerrissen) - selten, harmlos
+} can_diag_t;
+void can_tracer_get_diag(can_diag_t *d);
+const char *can_tracer_ts_desc(void);   // Art der Zeitstempel (fuer Dateikoepfe)
+
+// --- Anzeige-Diagnose (10.12.2026, main.c): Zaehler seit Start, Rate bildet der Abfrager.
+//     frames = tatsaechlich gerenderte Bilder (LVGL RENDER_START), refr = Refresh-Durchlaeufe.
+void can_gui_get_stats(uint32_t *frames, uint32_t *refr);

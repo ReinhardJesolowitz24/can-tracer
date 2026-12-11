@@ -1,0 +1,274 @@
+# CAN-Tracer
+
+A standalone CAN / CAN FD bus logger and live viewer built from two off-the-shelf Waveshare boards:
+an ESP32-P4 board with a 7" touch display and a 2-channel isolated CAN FD HAT.
+
+- **Gap-free recording to microSD** (`CAN_nnnn.CSV`), hardware timestamps from the CAN controller,
+  every lost frame is marked in the file.
+- **Event trace**: a DBC signal crossing a threshold writes the frames from *n* seconds before to
+  *n* seconds after the event into its own file (`EVT_nnnn.CSV`).
+- **Live view** on the display: message list with rates, raw hex or decoded DBC signals.
+- **Read-only web page** over Wi-Fi: live messages and signals, download of the recordings.
+- **Listen-only by default.** The tracer never sends on the bus unless the optional active mode is
+  enabled in the configuration.
+- **No project data in the firmware.** Bus parameters, DBC files, event triggers and Wi-Fi credentials
+  live in text files on the SD card.
+
+Priorities of the design: a complete trace first, display frame rate second.
+
+## Status
+
+| | |
+|---|---|
+| Classic CAN 500 kbit/s, ~920 frames/s | long runs of 2 h and 7.6 h without frame loss, 1 GiB file change, 20+ event files checked against the main recording |
+| CAN FD | configuration and bit timing implemented, no load test yet |
+| Channels | the HAT has two channels; **one channel is active at a time** (selected on the display) |
+| User interface | on-screen texts are currently in German |
+
+## Hardware
+
+| Part | Purpose | Links |
+|---|---|---|
+| Waveshare **ESP32-P4-WIFI6-Touch-LCD-7B** | ESP32-P4 (application), ESP32-C6 (Wi-Fi), 7" touch 1024×600, microSD | [product](https://www.waveshare.com/esp32-p4-wifi6-touch-lcd-7b.htm), [wiki](https://www.waveshare.com/wiki/ESP32-P4-WIFI6-Touch-LCD-7B) |
+| Waveshare **2-CH CAN FD HAT** | 2× MCP2518FD (CAN FD controller, 40 MHz) + transceivers, galvanically isolated | [product](https://www.waveshare.com/2-ch-can-fd-hat.htm), [wiki](https://www.waveshare.com/wiki/2-CH_CAN_FD_HAT) |
+| 2× cable PH2.0 12-pin → Dupont female | display board headers → yellow pin header of the HAT | included with the display board |
+| 1× cable PH2.0 4-pin → Dupont female | 5 V from the CAN connector of the display board (only the 5V wire is used) | included with the display board |
+| microSD card, FAT32, up to 32 GB | recordings and configuration | |
+| USB-C power supply (5 V) or PC | power **and** flashing via the connector labelled **"USB"** (not "USB TO UART") | |
+
+The HAT is **not** plugged onto a Raspberry Pi header; its 40-pin header stays unused.
+All connections go through the **yellow 12-pin header** on the edge of the HAT.
+
+### Connectors (labels as printed on the PCBs)
+
+HAT, yellow pin header:
+
+```
+INT_1  CE_1  SCLK_1  MOSI_1  MISO_1  |  INT_0  CE_0  SCLK_0  MOSI_0  MISO_0  |  GND  5V
+\________ channel CAN_1 _________/      \________ channel CAN_0 _________/        supply
+```
+
+Display board, two PH2.0 12-pin headers on the lower edge (left to right):
+
+```
+left header:   3V3  GND  IO2  IO3  IO4  IO5  IO28  IO29  IO30  IO31  IO34  IO36
+right header:  BAT  GND  3V3  VO4  GND  IO46 IO47  IO48  IO49  IO50  IO51  IO52
+```
+
+Display board, CAN connector (PH2.0 4-pin, left edge): `5V  GND  H  L` (5V = board 5 V from USB).
+
+### Wiring (12 wires)
+
+| HAT (yellow header) | Display board | Header | Function |
+|---|---|---|---|
+| **5V** | **5V** | 4-pin CAN connector, pin "5V" | supply of the HAT (incl. its isolated DC/DC converter) – **required** |
+| **GND** | **GND** | right, 2nd pin (next to BAT) | common ground – **required** |
+| SCLK_0 | IO51 | right | CAN_0 SPI clock |
+| MOSI_0 | IO52 | right | CAN_0 data P4 → HAT |
+| MISO_0 | IO50 | right | CAN_0 data HAT → P4 |
+| CE_0 | IO49 | right | CAN_0 chip select (active low) |
+| INT_0 | IO34 | left | CAN_0 interrupt (active low) |
+| SCLK_1 | IO28 | left | CAN_1 SPI clock |
+| MOSI_1 | IO29 | left | CAN_1 data P4 → HAT |
+| MISO_1 | IO30 | left | CAN_1 data HAT → P4 |
+| CE_1 | IO31 | left | CAN_1 chip select (active low) |
+| INT_1 | IO5 | left | CAN_1 interrupt (active low) |
+
+- No 3V3 wire to the HAT: the yellow header has no 3V3 pin, the HAT generates its logic supply from 5 V.
+- From the 4-pin CAN connector of the display board **only the 5V pin** is used. **Leave L, H and GND
+  of that connector unconnected** (the on-board transceiver is not used). Connecting that GND to the bus
+  ground would bypass the isolation of the HAT.
+- Insulate unused wire ends of the supplied cables, especially **BAT, 3V3 and VO4** – loose Dupont
+  ends can cause short circuits.
+- The pin assignment is defined in `main/mcp2518fd.c` (table `s_pins`). If you wire differently,
+  change only this table.
+
+### Jumpers on the HAT
+
+| Jumper | Setting | Reason |
+|---|---|---|
+| **VIOA** (3V3A / 5VA) | **3V3A** | logic level towards the P4. **The ESP32-P4 is not 5 V tolerant** – with 5V, 4.7 V was measured on INT_1. |
+| **VIOB** (3V3B / 5VB) | **3V3B** | same as VIOA for the second signal set |
+| **120R** at CAN_0 / CAN_1 | ON or OFF | termination: ON only if the tracer is one end of the bus (the bus must have exactly 2×120 Ω = 60 Ω) |
+
+**Set VIOA/VIOB to 3V3 before the first power-on.** The DC8~28V terminal of the HAT stays unused.
+
+### Bus side
+
+One green terminal **H / L / G** per channel:
+
+- **H** = CAN_H, **L** = CAN_L
+- **G** = bus ground (e.g. minus of the ECU's power supply, CAN_GND = DB9 pin 3).
+  The bus side is isolated from the display board; without G the transceiver has no reference.
+
+### Pins not to use
+
+| Pin | Reason |
+|---|---|
+| IO46, IO47, IO48 | do not output SPI on this board (used on-board; verified with a logic analyser) |
+| IO36 | the firmware outputs a 1 kHz test signal there (sign of life) |
+
+### Lessons learned
+
+- **Common ground is essential.** Without the GND wire MISO floats and all registers read 0x00,
+  although clock and chip select look fine on a logic analyser.
+- After start-up the firmware checks the SPI link of the active channel (reset values, RAM test,
+  bit timing read-back). If it fails, the channel button turns **red**.
+
+## SD card configuration
+
+Without any configuration file the tracer works as a hex tracer: Classic CAN 500 kbit/s,
+sample point 75 %, listen-only, channel CAN_0, Wi-Fi and event trace disabled.
+
+Examples with invented data are in [`sdcard_example/`](sdcard_example). Copy them to the root
+directory of the card and adapt them.
+
+| File | Content | if missing … |
+|---|---|---|
+| `TRACER.CFG` | start profile, start channel, Wi-Fi, optional NTP server and time zone | profile 1, CAN_0, Wi-Fi button disabled |
+| `DBC1.CFG` | profile 1: name, bus parameters, DBC file, event trigger, active mode | hex tracer, Classic 500k / SP 75 % |
+| `DBC2.CFG` | profile 2: same keys as profile 1 | same as above |
+| `*.DBC` | DBC file referenced by `dbc =` in `DBCn.CFG` | raw hex only, event trace disabled |
+
+- **8.3 file names** (FAT without long file names), e.g. `MYBUS.DBC`.
+- **Read only at start-up.** Changes take effect after a restart; the card is never read during recording.
+- The profile button switches between profile 1 and 2 and shows the profile `name`. The channel
+  button (CAN_0 / CAN_1) is independent of the profile.
+
+### Syntax
+
+- INI: sections `[name]`, lines `key = value`, comments start with `;` or `#` (also after a value).
+- Keys are case-insensitive. Numbers decimal or hex (`0x…`), decimal point `.`.
+  Booleans `yes`/`no` (also `1`/`0`, `true`/`false`).
+- CAN IDs: `0x123` = 11 bit, `0x1ABCDE00x` (suffix `x`) = 29 bit. For the event trigger the message
+  name from the DBC is accepted as well.
+- Values in `"…"` are taken literally (e.g. a password containing `;` or `#`).
+- Problems are shown in the status line during the first 90 s after start (`CFG: …`) and in
+  `/api/ids` → `cfg.msgs`. They name file, line and key, never values or DBC content.
+- Error in `[profile]` or `[bus]`: the profile falls back to hex tracer, Classic 500k, listen-only,
+  event trace and active mode disabled; the button shows `name!`. Listen-only never sends
+  (no ACK, no error frames), so a wrong bit rate cannot disturb the bus.
+- Error in `[event]` or `[active]`: only the event trace or the active mode is disabled.
+- Unknown keys and sections are reported and ignored.
+
+### TRACER.CFG
+
+| Section | Key | Meaning | Default |
+|---|---|---|---|
+| general | start_profile | 1 or 2 | 1 |
+| general | start_channel | 0 = CAN_0, 1 = CAN_1 | 0 |
+| wifi | ssid, password | Wi-Fi credentials (**plain text on the card**) | – (Wi-Fi button disabled) |
+| wifi | ntp_server | NTP server (IP or name) | gateway from DHCP |
+| wifi | timezone | POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3` | `MEZ-1MESZ,M3.5.0,M10.5.0/3` |
+
+### DBC1.CFG / DBC2.CFG
+
+| Section | Key | Meaning | Default / range |
+|---|---|---|---|
+| profile | name | button text, file header | `DBC1` / `DBC2`, max. 10 characters |
+| profile | dbc | DBC file (8.3) | none |
+| bus | mode | `classic` / `fd` | classic |
+| bus | bitrate | nominal bit rate in bit/s | 500000 |
+| bus | sample_point | nominal sample point in % | 75 (50..90) |
+| bus | sjw | synchronisation jump width in % of the bit | 25 |
+| bus | data_bitrate | fd only: data phase bit rate in bit/s | required for fd |
+| bus | data_sample_point | fd only: data phase sample point in % | 80 |
+| bus | iso_fd | ISO CAN FD (`yes`) or non-ISO (`no`) | yes |
+| event | message | message name from the DBC or ID | required for event trace |
+| event | signal | signal name from the DBC | required for event trace |
+| event | trigger_above | event when the value rises above (physical unit) | required |
+| event | arm_below | re-armed when the value falls below (hysteresis) | required, < trigger_above |
+| event | pre_s / post_s | seconds before / after the event | 10 / 10 (1..30) |
+| event | max_files | maximum number of event files per switch-on | 100 |
+| active | enabled | allow active mode | no |
+| active | id | keep-alive message ID | required if enabled |
+| active | cycle_ms | keep-alive cycle | 100 (10..10000) |
+| active | data | payload in hex, length = DLC | required if enabled |
+
+**Bit timing** is calculated from bit rate and sample point (MCP2518FD, SYSCLK 40 MHz): smallest
+possible prescaler, sample point rounded to whole time quanta. Bit rates that cannot be represented
+exactly are rejected. The effective sample point is written to the file header.
+
+**Active mode** makes the tracer acknowledge frames and send one keep-alive message cyclically,
+so that a single ECU stays awake without the rest of the network. Only enable it if you know the
+network management of that ECU.
+
+### Supported DBC subset
+
+- `BO_` (11/29 bit), `SG_` (Intel/Motorola, signed/unsigned, factor, offset, min/max, unit, 1..64 bit),
+  `VAL_` value tables, `BA_ "VFrameFormat"` (CAN FD), DLC up to 64.
+- Ignored: `CM_`, `BU_`, `BA_DEF_`, other attributes, `VAL_TABLE_`, signal groups.
+- Not yet supported (signals are skipped and reported): multiplexed signals, float signals (`SIG_VALTYPE_`).
+
+## Recording files
+
+| File | Written when | Content |
+|---|---|---|
+| `CAN_nnnn.CSV` | REC is on; a new file every 1 GiB | all frames of the active channel |
+| `EVT_nnnn.CSV` | EVT is armed and the trigger fires | frames from `pre_s` before to `post_s` after the event |
+
+Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
+
+```
+12.345678;123;STD;8;01 02 03 04 05 06 07 08
+```
+
+- `time_s`: seconds since start-up, hardware timestamp of the start of frame (MCP2518FD).
+- `id`: hex, 3 digits for 11 bit; 8 digits with prefix `x` for 29 bit.
+- `fmt`: `STD` (Classic CAN) or `FD`.
+- Lines starting with `#` are comments: file header with profile, bus parameters, DBC file name and CRC32,
+  wall-clock time (if NTP is available), loss markers and the closing line of a recording.
+  These comment lines are currently in German.
+
+## Wi-Fi and web page
+
+Wi-Fi is switched on with a button on the display (off by default) and connects to the network
+from `TRACER.CFG`. The IP address is shown on the display. The web page is **read-only**:
+no CAN transmission, no switching, no deleting.
+
+| URL | Content |
+|---|---|
+| `/` | web page: live messages, decoded signals, list of recordings |
+| `/api/ids` | JSON: message list with rates, status, configuration summary |
+| `/api/frame?id=…&ext=0\|1` | JSON: last frame of one message (decoded if a DBC is loaded) |
+| `/api/logs` | JSON: files on the SD card |
+| `/log/<name>` | download of a recording (blocked while REC is running) |
+
+## Building and flashing
+
+Requires **ESP-IDF 5.5.4**.
+
+```
+idf.py set-target esp32p4
+idf.py build
+idf.py -p COMx flash
+```
+
+Dependencies are fetched by the IDF component manager (`main/idf_component.yml`); the versions are
+pinned on purpose (Waveshare BSP 2.0.0, esp_lvgl_port < 2.9, esp_hosted 1.4.7 matching the factory
+firmware of the ESP32-C6).
+
+The build directory name selects a test variant (see `main/CMakeLists.txt`): `build` is the normal
+firmware; `build_sdt`, `build_vt`, `build_evt`, `build_swts`, `build_dbct` are test builds
+(SD stress test, loss test, event test, software timestamps, DBC parser comparison).
+
+### Check tools
+
+`tools/` contains Python scripts that check a recording without printing CAN content:
+completeness and gaps (`trace_pruefen.py`), loss markers (`verlust_pruefen.py`) and physical
+plausibility of the timestamps (`zeitstempel_pruefen.py`), plus `fw_pruefen.ps1` for the status of a
+running tracer over Wi-Fi. Their output is in German.
+
+## Third-party components
+
+| Path | Origin | License |
+|---|---|---|
+| `components/esp_hosted` | Espressif esp_hosted 1.4.7, **locally patched**: drop a packet instead of `assert()` when internal DMA memory runs out; changes marked `CAN-Tracer-Patch` | Apache 2.0 |
+| `components/esp_rom` | Espressif ESP-IDF, backport of the ROM cache write-back fix from ESP-IDF 5.5.5 | Apache 2.0 |
+| `components/bsp_extra` | Espressif / Waveshare board support extras | Apache 2.0 |
+| managed components (LVGL, BSP, esp_lvgl_port, esp_wifi_remote, …) | fetched by the component manager | see each component |
+
+## License
+
+The CAN-Tracer code is released under the [MIT License](LICENSE).
+Third-party components keep their own licenses (see above).

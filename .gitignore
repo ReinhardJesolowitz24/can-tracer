@@ -1,0 +1,19 @@
+# Build-Ausgabe (idf.py; Varianten liegen in build_* - siehe main/CMakeLists.txt)
+build/
+build_*/
+
+# Vom Component-Manager geladen; Versionen sind in dependencies.lock festgehalten
+managed_components/
+
+# Lokale Sicherungen / Editor
+sdkconfig.old
+sdkconfig.bak_*
+sdkconfig.defaults.bak_*
+.vscode/
+
+# Projektspezifisches gehoert NICHT ins Repo: Konfiguration/DBC liegen auf der SD-Karte,
+# Vorlagen mit erfundenen Daten in sdcard_example/. Sicherheitsnetz fuer Altlasten:
+*.dbc
+*.DBC
+!sdcard_example/*.DBC
+main/*_secret.h

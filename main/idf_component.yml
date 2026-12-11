@@ -1,0 +1,20 @@
+## IDF Component Manager Manifest File
+dependencies:
+  lvgl/lvgl:
+    version: "9.3.*"
+    public: true
+  # esp_lvgl_port >= 2.9 nutzt on_frame_buf_complete (erst in neuerem IDF) -> mit IDF 5.5.4 nicht baubar
+  espressif/esp_lvgl_port: ">=2.6,<2.9"
+  # BSP fest auf der bewaehrten Version (3.0.0 bringt eigenen LVGL-Adapter/freetype mit)
+  waveshare/esp32_p4_wifi6_touch_lcd_7b: "2.0.0"
+  # WLAN ueber den ESP32-C6-Koprozessor (SDIO): esp_wifi-API auf dem P4
+  # Versionen wie im Waveshare-Beispiel 05_wifistation = passend zur ab Werk geflashten
+  # C6-Firmware. esp_hosted 3.x: AP sichtbar, aber C6 stirbt beim ersten Datenframe.
+  espressif/esp_wifi_remote: "0.14.*"
+  # 08.12.2026: LOKALE Kopie von esp_hosted 1.4.7 (components/esp_hosted), weil der Treiber bei
+  # erschoepftem internem DMA-RAM per assert() das ganze Geraet neu startet (Absturz waehrend
+  # WLAN-Download, laufende CAN-Aufnahme verloren). Lokal gepatcht: Paket verwerfen statt assert.
+  # Aenderungen sind mit "CAN-Tracer-Patch" markiert.
+  espressif/esp_hosted:
+    version: "1.4.7"
+    override_path: "../components/esp_hosted"
