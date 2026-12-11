@@ -84,7 +84,9 @@ Display board, CAN connector (PH2.0 4-pin): `5V  GND  H  L` (5V = board 5 V from
   ends can cause short circuits.
 - Keep the SPI wires short; the firmware runs SPI at 10 MHz.
 - The pin assignment is defined in `main/mcp2518fd.c` (table `s_pins`). If you wire differently,
-  change only this table.
+  change only this table – and, for an updated drawing, the list `WIRES` in
+  `tools/make_wiring_svg.py`. `python tools/make_wiring_svg.py` regenerates `docs/wiring.svg` and refuses
+  to do so if drawing and firmware table disagree.
 
 ### Jumpers on the HAT
 
