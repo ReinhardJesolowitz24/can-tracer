@@ -958,8 +958,14 @@ static void refresh_cb(lv_timer_t *t)
         snprintf(wl, sizeof(wl), "%s", ws == CAN_WIFI_ON       ? "WLAN: an" :
                                        ws == CAN_WIFI_STARTING ? "WLAN verbindet" :
                                        ws == CAN_WIFI_ERROR    ? "WLAN: Fehler" : "WLAN: aus");
+        // 12.12.2026: ohne SSID (keine SD-Karte / TRACER.CFG ohne [wifi]) nicht "Fehler" nach dem Druecken,
+        // sondern von vornherein gesperrt mit Grund
+        bool no_cfg = !can_cfg_general()->wifi_ok && (ws == CAN_WIFI_OFF || ws == CAN_WIFI_ERROR);
+        if (no_cfg) snprintf(wl, sizeof(wl), "WLAN: ohne CFG");
         set_label(s_wifibtn_lbl, wl);
-        lv_obj_set_style_bg_color(s_wifibtn, lv_color_hex(col[ws]), 0);
+        lv_obj_set_style_bg_color(s_wifibtn, lv_color_hex(col[no_cfg ? CAN_WIFI_OFF : ws]), 0);
+        if (no_cfg) lv_obj_add_state(s_wifibtn, LV_STATE_DISABLED);
+        else        lv_obj_remove_state(s_wifibtn, LV_STATE_DISABLED);
         if (ws == CAN_WIFI_ON) {                    // nur IP (SSID steht im Log), Platz fuer SD-Anzeige
             size_t l = strlen(val);
             snprintf(val + l, sizeof(val) - l, "   WLAN %s", can_wifi_ip());
@@ -983,7 +989,9 @@ static void refresh_cb(lv_timer_t *t)
         int64_t now = esp_timer_get_time();
         if (now < s_sd_msg_until)
             snprintf(val + l, sizeof(val) - l, "   %s", s_sd_msg);
-        else if (g->n_msgs && now < 90000000)          // 11.12.2026: Konfig-Hinweise die ersten 90 s
+        else if (!g->sd_ok)                             // 12.12.2026: dauerhaft, nicht nur 90 s
+            snprintf(val + l, sizeof(val) - l, "   KEINE SD-KARTE: Standardwerte - Karte stecken, neu starten");
+        else if (g->n_msgs && now < 90000000)         // 11.12.2026: Konfig-Hinweise die ersten 90 s
             snprintf(val + l, sizeof(val) - l, "   CFG: %s%s", g->msgs[(now / 4000000) % (g->n_msgs < CFG_MSG_MAX ? g->n_msgs : CFG_MSG_MAX)],
                      g->n_msgs > 1 ? " (+)" : "");
         else if (fmb >= 0)
@@ -996,6 +1004,10 @@ static void refresh_cb(lv_timer_t *t)
                             CT_VERLUST_TEST ? (s_logging ? "VT-REC" : "VT-Log") :
                             CT_EVT_TEST ? (s_logging ? "ET-REC" : "ET-Log") : (s_logging ? "REC" : "Log"));
     lv_obj_set_style_bg_color(s_logbtn, lv_color_hex(s_logging ? 0xCC3030 : 0x2196F3), 0);
+    // 12.12.2026: ohne SD-Karte beim Start keine Aufnahme (Karte wird nur beim Start eingebunden) ->
+    // Log sperren statt stillem Zuruecksetzen; Grund steht dauerhaft in der Statuszeile
+    if (!can_cfg_general()->sd_ok && !s_logging) lv_obj_add_state(s_logbtn, LV_STATE_DISABLED);
+    else                                         lv_obj_remove_state(s_logbtn, LV_STATE_DISABLED);
 
     // EVT-Button: grau aus, gelb wartet (noch nicht scharf), gruen scharf, orange Event in Arbeit,
     // dunkelrot Obergrenze erreicht. Nur einschaltbar, wenn das Profil [event] konfiguriert hat.
@@ -1049,6 +1061,12 @@ static void channel_cb(lv_event_t *e)
 static void active_cb(lv_event_t *e)
 {
     can_tracer_set_active(!can_tracer_get_active());  // Treiber prueft das Profil ([active] konfiguriert?)
+}
+
+// Hinweis "KEINE SD-KARTE" ausblenden (Labels darin sind nicht klickbar -> Klick landet beim Kasten)
+static void banner_cb(lv_event_t *e)
+{
+    lv_obj_delete_async(lv_event_get_current_target_obj(e));
 }
 
 static void wifi_cb(lv_event_t *e)
@@ -1150,6 +1168,43 @@ void can_trace_view_create(void)
     s_stats = lv_label_create(scr);
     lv_obj_align(s_stats, LV_ALIGN_BOTTOM_LEFT, 16, -62);
     lv_label_set_text(s_stats, "live");
+
+    // 12.12.2026: ohne SD-Karte grosser Hinweis ueber der Tabelle. Antippen blendet ihn aus (Live-Ansicht
+    // frei); der Hinweis in der Statuszeile bleibt. Montserrat ohne Umlaute -> "ae" usw.
+    if (!can_cfg_general()->sd_ok) {
+        lv_obj_t *b = lv_obj_create(scr);
+        lv_obj_set_size(b, 820, LV_SIZE_CONTENT);
+        lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 120);
+        lv_obj_set_style_bg_color(b, lv_color_hex(0x8B1A1A), 0);
+        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(b, lv_color_white(), 0);
+        lv_obj_set_style_border_width(b, 3, 0);
+        lv_obj_set_style_radius(b, 12, 0);
+        lv_obj_set_style_pad_all(b, 20, 0);
+        lv_obj_set_style_pad_row(b, 14, 0);
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(b, banner_cb, LV_EVENT_CLICKED, NULL);
+
+        lv_obj_t *t = lv_label_create(b);
+        lv_obj_set_style_text_font(t, &lv_font_montserrat_26, 0);
+        lv_obj_set_style_text_color(t, lv_color_white(), 0);
+        lv_label_set_text(t, "KEINE SD-KARTE");
+
+        lv_obj_t *s = lv_label_create(b);
+        lv_obj_set_width(s, lv_pct(100));
+        lv_obj_set_style_text_font(s, &lv_font_montserrat_20, 0);
+        lv_obj_set_style_text_color(s, lv_color_white(), 0);
+        lv_obj_set_style_text_align(s, LV_TEXT_ALIGN_CENTER, 0);
+        lv_label_set_text(s, "Standardwerte: keine Aufzeichnung, kein EVT, kein WLAN.\n"
+                             "Karte einstecken und Geraet neu starten.");
+
+        lv_obj_t *h = lv_label_create(b);
+        lv_obj_set_style_text_font(h, &lv_font_montserrat_16, 0);
+        lv_obj_set_style_text_color(h, lv_color_hex(0xFFD0D0), 0);
+        lv_label_set_text(h, "(Antippen zum Ausblenden)");
+    }
 
     lv_timer_create(refresh_cb, 100, NULL);         // 10 Hz Render
     bsp_display_unlock();

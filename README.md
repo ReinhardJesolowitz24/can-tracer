@@ -184,6 +184,10 @@ One green terminal **H / L / G** per channel:
 Without any configuration file the tracer works as a hex tracer: Classic CAN 500 kbit/s,
 sample point 75 %, listen-only, channel CAN_0, Wi-Fi and event trace disabled.
 
+**Without an SD card** the tracer starts the same way, but a large red notice "KEINE SD-KARTE" is
+shown over the table (tap it to hide it; a short notice stays in the status line). The Log, Wi-Fi,
+Active and EVT buttons are disabled. The card is only mounted at start-up: insert it and restart.
+
 Examples with invented data are in [`sdcard_example/`](sdcard_example). Copy them to the root
 directory of the card and adapt them.
 
