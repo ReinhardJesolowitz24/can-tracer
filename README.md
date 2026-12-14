@@ -16,6 +16,14 @@ an ESP32-P4 board with a 7" touch display and a 2-channel isolated CAN FD HAT.
 
 Priorities of the design: a complete trace first, display frame rate second.
 
+![The tracer display in operation](docs/display.jpg)
+
+*The display in operation (Classic CAN 500 kbit/s, ~900 frames/s): one line per CAN ID with format, DLC,
+data decoded with the DBC (Phys view), cycle time in ms and frame count. Status line: recorded lines,
+IDs, message rate, drops (receive queue / CAN chip FIFO / SD buffer), keep-alive frames sent ok/failed
+(active mode only), Wi-Fi address, event files, free SD space. Buttons:
+Freeze, Clear, REC, Phys/Hex, profile, channel, active mode, Wi-Fi, event trace.*
+
 ## Status
 
 | | |
