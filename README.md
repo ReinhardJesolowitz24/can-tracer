@@ -3,6 +3,21 @@
 A standalone CAN / CAN FD bus logger and live viewer built from two off-the-shelf Waveshare boards:
 an ESP32-P4 board with a 7" touch display and a 2-channel isolated CAN FD HAT.
 
+## Why this project?
+
+Standalone CAN loggers and bus analysers are everyday tools in automotive and industrial work, but
+professional hardware and software licences cost far more than most hobbyists, students or small
+workshops can spend. Low-cost USB-CAN adapters are affordable, but they need a laptop on the bus the
+whole time, and galvanic isolation is not always included.
+
+CAN-Tracer sits in between and is far less expensive than professional equipment: two off-the-shelf
+Waveshare boards and the cables that come with them – no custom PCB, no soldering, and with the
+[prebuilt firmware](#prebuilt-firmware-no-esp-idf-needed) no toolchain either. It records on its own,
+listen-only by default, shows the bus live on a 7" touch display, and every lost frame is marked in the
+recording, so a gap in the trace never looks like a quiet bus.
+
+## Features
+
 - **Gap-free recording to microSD** (`CAN_nnnn.CSV`), hardware timestamps from the CAN controller,
   every lost frame is marked in the file.
 - **Event trace**: a DBC signal crossing a threshold writes the frames from *n* seconds before to
