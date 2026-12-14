@@ -281,13 +281,13 @@ static void sd_delete_all(void)
 {
     can_evt_status_t ev;
     can_evt_get_status(&ev);
-    if (s_logging || ev.busy) { sd_msg("Loeschen abgelehnt: REC/EVT laeuft"); return; }
-    if (!can_log_sd_mount())  { sd_msg("Loeschen: keine SD-Karte");          return; }
+    if (s_logging || ev.busy) { sd_msg("Delete refused: REC/EVT running"); return; }
+    if (!can_log_sd_mount())  { sd_msg("Delete: no SD card");               return; }
     xSemaphoreTake(s_sd_mtx, portMAX_DELAY);
     bool dl = s_dl_count > 0;
     if (!dl) s_sd_deleting = true;
     xSemaphoreGive(s_sd_mtx);
-    if (dl) { sd_msg("Loeschen abgelehnt: WLAN-Download laeuft"); return; }
+    if (dl) { sd_msg("Delete refused: Wi-Fi download running"); return; }
 
     // Namen erst sammeln, dann loeschen (Verzeichnis nicht waehrend readdir veraendern)
     static char names[64][13];
@@ -315,8 +315,8 @@ static void sd_delete_all(void)
     s_sd_deleting = false;
     xSemaphoreGive(s_sd_mtx);
     char m[64];
-    if (failed) snprintf(m, sizeof(m), "SD: %d Dateien geloescht, %d FEHLER", deleted, failed);
-    else        snprintf(m, sizeof(m), "SD: %d Logdateien geloescht", deleted);
+    if (failed) snprintf(m, sizeof(m), "SD: %d files deleted, %d ERRORS", deleted, failed);
+    else        snprintf(m, sizeof(m), "SD: %d log files deleted", deleted);
     sd_msg(m);
     ESP_LOGW("canlog", "%s", m);
 }
@@ -469,7 +469,7 @@ static bool log_open_next(void)
     }
     if (!name_free) {                     // alle 10 000 Namen belegt: NIE eine alte Datei ueberschreiben
         ESP_LOGW("canlog", "alle Namen CAN_0000..9999 belegt -> keine Aufnahme (Logs loeschen)");
-        sd_msg("SD: CAN_0000..9999 belegt - Logs loeschen");
+        sd_msg("SD: CAN_0000..9999 all used - delete logs");
         return false;
     }
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -782,7 +782,7 @@ static void sd_box_cancel_cb(lv_event_t *e) { sd_box_close(); }
 static void sd_box_del_cb(lv_event_t *e)
 {
     s_sd_req_del = true;                   // logger_task loescht (prueft REC/EVT/Download erneut)
-    sd_msg("SD: loesche ...");
+    sd_msg("SD: deleting ...");
     sd_box_close();
 }
 
@@ -791,13 +791,13 @@ static void log_long_cb(lv_event_t *e)
     if (s_sd_box) return;
     s_sd_req_scan = true;                  // aktuelle Belegung/Dateizahl holen (bindet Karte ein)
     s_sd_box = lv_msgbox_create(NULL);     // modal
-    lv_msgbox_add_title(s_sd_box, "SD-Karte");
-    s_sd_box_lbl = lv_msgbox_add_text(s_sd_box, "SD-Karte wird gelesen ...");
-    s_sd_box_del = lv_msgbox_add_footer_button(s_sd_box, "Alle Logs loeschen");
+    lv_msgbox_add_title(s_sd_box, "SD card");
+    s_sd_box_lbl = lv_msgbox_add_text(s_sd_box, "Reading SD card ...");
+    s_sd_box_del = lv_msgbox_add_footer_button(s_sd_box, "Delete all logs");
     lv_obj_set_style_bg_color(s_sd_box_del, lv_color_hex(0xCC3030), 0);
     lv_obj_add_event_cb(s_sd_box_del, sd_box_del_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_add_state(s_sd_box_del, LV_STATE_DISABLED);   // erst freigeben, wenn Daten da sind
-    lv_obj_t *c = lv_msgbox_add_footer_button(s_sd_box, "Abbrechen");
+    lv_obj_t *c = lv_msgbox_add_footer_button(s_sd_box, "Cancel");
     lv_obj_add_event_cb(c, sd_box_cancel_cb, LV_EVENT_CLICKED, NULL);
 }
 
@@ -811,17 +811,17 @@ static void sd_box_update(const can_evt_status_t *ev)
     bool blocked = s_logging || ev->busy;
     bool can_del = false;
     if (fmb < 0 || nc < 0) {
-        snprintf(t, sizeof(t), "SD-Karte wird gelesen ...\n(keine Karte? Dann bleibt diese Anzeige stehen.)");
+        snprintf(t, sizeof(t), "Reading SD card ...\n(No card? Then this message stays.)");
     } else {
-        int n = snprintf(t, sizeof(t), "%.1f GB frei von %.1f GB\nLogdateien: %d CAN, %d EVT\n\n",
+        int n = snprintf(t, sizeof(t), "%.1f GB free of %.1f GB\nLog files: %d CAN, %d EVT\n\n",
                          fmb / 1024.0, tmb / 1024.0, nc, ne);
         if (blocked)
-            snprintf(t + n, sizeof(t) - n, "Loeschen erst moeglich, wenn REC gestoppt\nund keine EVT-Aufzeichnung laeuft.");
+            snprintf(t + n, sizeof(t) - n, "Deleting is only possible when REC is stopped\nand no EVT recording is running.");
         else if (nc + ne == 0)
-            snprintf(t + n, sizeof(t) - n, "Keine Logdateien vorhanden.");
+            snprintf(t + n, sizeof(t) - n, "No log files.");
         else {
-            snprintf(t + n, sizeof(t) - n, "Alle %d Logdateien (CAN_*, EVT_*) ENDGUELTIG loeschen?\n"
-                                           "Andere Dateien auf der Karte bleiben erhalten.", nc + ne);
+            snprintf(t + n, sizeof(t) - n, "Delete all %d log files (CAN_*, EVT_*) PERMANENTLY?\n"
+                                           "Other files on the card are kept.", nc + ne);
             can_del = true;
         }
     }
@@ -872,7 +872,7 @@ static void refresh_cb(lv_timer_t *t)
     }
 
     // Aktiv-Button: ROT = Tracer sendet/ACKt am Bus; nur bedienbar, wenn das Profil [active] konfiguriert hat
-    set_label(s_actbtn_lbl, active ? "AKTIV (sendet)" : "Aktiv: aus");
+    set_label(s_actbtn_lbl, active ? "ACTIVE (TX)" : "Active: off");
     lv_obj_set_style_bg_color(s_actbtn, lv_color_hex(active ? 0xCC3030 : 0x607D8B), 0);
     if (!active && !pc->act_ok) lv_obj_add_state(s_actbtn, LV_STATE_DISABLED);
     else                                      lv_obj_remove_state(s_actbtn, LV_STATE_DISABLED);
@@ -935,9 +935,9 @@ static void refresh_cb(lv_timer_t *t)
     last_total = total;
     // Drops: Queue / Chip-FIFO-Ueberlauf (Ereignisse) / Log-Puffer
     // Verlust-Testfirmware unuebersehbar kennzeichnen (verwirft absichtlich Daten, can_vt.h)
-    const char *vt = CT_VERLUST_TEST ? "VERLUST-TEST!  " : CT_EVT_TEST ? "EVT-TEST!  " : "";
+    const char *vt = CT_VERLUST_TEST ? "LOSS TEST!  " : CT_EVT_TEST ? "EVT TEST!  " : "";
     if (s_logging)
-        snprintf(val, sizeof(val), "%sREC %" PRIu64 " Zeilen   IDs: %d   Msg/s: %" PRIu32
+        snprintf(val, sizeof(val), "%sREC %" PRIu64 " lines   IDs: %d   Msg/s: %" PRIu32
                  "   Drops: %" PRIu32 "/%" PRIu32 "/%" PRIu32 "%s",
                  vt, log_lines_get(), n, rate, g_can_drops, g_can_hw_ovf, s_log_drops,
                  s_frozen ? "  [FROZEN]" : "");
@@ -955,20 +955,20 @@ static void refresh_cb(lv_timer_t *t)
         static const uint32_t col[] = { 0x607D8B, 0xE08000, 0x2E7D32, 0x8B1A1A };  // aus/startet/an/Fehler
         can_wifi_state_t ws = can_wifi_get_state();
         char wl[32];
-        snprintf(wl, sizeof(wl), "%s", ws == CAN_WIFI_ON       ? "WLAN: an" :
-                                       ws == CAN_WIFI_STARTING ? "WLAN verbindet" :
-                                       ws == CAN_WIFI_ERROR    ? "WLAN: Fehler" : "WLAN: aus");
+        snprintf(wl, sizeof(wl), "%s", ws == CAN_WIFI_ON       ? "Wi-Fi: on" :
+                                       ws == CAN_WIFI_STARTING ? "Wi-Fi ..." :
+                                       ws == CAN_WIFI_ERROR    ? "Wi-Fi: error" : "Wi-Fi: off");
         // 12.12.2026: ohne SSID (keine SD-Karte / TRACER.CFG ohne [wifi]) nicht "Fehler" nach dem Druecken,
         // sondern von vornherein gesperrt mit Grund
         bool no_cfg = !can_cfg_general()->wifi_ok && (ws == CAN_WIFI_OFF || ws == CAN_WIFI_ERROR);
-        if (no_cfg) snprintf(wl, sizeof(wl), "WLAN: ohne CFG");
+        if (no_cfg) snprintf(wl, sizeof(wl), "Wi-Fi: no CFG");
         set_label(s_wifibtn_lbl, wl);
         lv_obj_set_style_bg_color(s_wifibtn, lv_color_hex(col[no_cfg ? CAN_WIFI_OFF : ws]), 0);
         if (no_cfg) lv_obj_add_state(s_wifibtn, LV_STATE_DISABLED);
         else        lv_obj_remove_state(s_wifibtn, LV_STATE_DISABLED);
         if (ws == CAN_WIFI_ON) {                    // nur IP (SSID steht im Log), Platz fuer SD-Anzeige
             size_t l = strlen(val);
-            snprintf(val + l, sizeof(val) - l, "   WLAN %s", can_wifi_ip());
+            snprintf(val + l, sizeof(val) - l, "   Wi-Fi %s", can_wifi_ip());
         }
     }
     // Event-Trace: Kurzinfo in der Statuszeile
@@ -977,7 +977,7 @@ static void refresh_cb(lv_timer_t *t)
         if (ev.busy)
             snprintf(val + l, sizeof(val) - l, "   EVT -> %s %d s", ev.name, ev.left_s);
         else
-            snprintf(val + l, sizeof(val) - l, "   EVT %" PRIu32 " Dat.", ev.files);
+            snprintf(val + l, sizeof(val) - l, "   EVT %" PRIu32 " files", ev.files);
         l = strlen(val);
         if (ev.ignored) snprintf(val + l, sizeof(val) - l, " (%" PRIu32 " ign.)", ev.ignored);
     }
@@ -990,12 +990,12 @@ static void refresh_cb(lv_timer_t *t)
         if (now < s_sd_msg_until)
             snprintf(val + l, sizeof(val) - l, "   %s", s_sd_msg);
         else if (!g->sd_ok)                             // 12.12.2026: dauerhaft, nicht nur 90 s
-            snprintf(val + l, sizeof(val) - l, "   KEINE SD-KARTE: Standardwerte - Karte stecken, neu starten");
+            snprintf(val + l, sizeof(val) - l, "   NO SD CARD: defaults - insert card and restart");
         else if (g->n_msgs && now < 90000000)         // 11.12.2026: Konfig-Hinweise die ersten 90 s
             snprintf(val + l, sizeof(val) - l, "   CFG: %s%s", g->msgs[(now / 4000000) % (g->n_msgs < CFG_MSG_MAX ? g->n_msgs : CFG_MSG_MAX)],
                      g->n_msgs > 1 ? " (+)" : "");
         else if (fmb >= 0)
-            snprintf(val + l, sizeof(val) - l, "   SD %.1f GB frei%s", fmb / 1024.0, fmb < 1024 ? " !" : "");
+            snprintf(val + l, sizeof(val) - l, "   SD %.1f GB free%s", fmb / 1024.0, fmb < 1024 ? " !" : "");
     }
     set_label(s_stats, val);
     sd_box_update(&ev);
@@ -1014,10 +1014,10 @@ static void refresh_cb(lv_timer_t *t)
     {
         const char *t; uint32_t c;
         if (ev.busy)              { t = "EVT ...";    c = 0xE08000; }
-        else if (!ev.on)          { t = "EVT: aus";   c = 0x607D8B; }
-        else if (ev.full)         { t = "EVT voll";   c = 0x8B1A1A; }
-        else if (ev.armed)        { t = "EVT scharf"; c = 0x2E7D32; }
-        else                      { t = "EVT wartet"; c = 0xB08800; }
+        else if (!ev.on)          { t = "EVT: off";   c = 0x607D8B; }
+        else if (ev.full)         { t = "EVT full";   c = 0x8B1A1A; }
+        else if (ev.armed)        { t = "EVT armed";  c = 0x2E7D32; }
+        else                      { t = "EVT wait";   c = 0xB08800; }
         set_label(s_evtbtn_lbl, t);
         lv_obj_set_style_bg_color(s_evtbtn, lv_color_hex(c), 0);
         if (!ev.avail && !ev.on) lv_obj_add_state(s_evtbtn, LV_STATE_DISABLED);
@@ -1129,9 +1129,9 @@ void can_trace_view_create(void)
     lv_table_set_column_count(s_table, 6);
     lv_table_set_row_count(s_table, 1);
     lv_table_set_cell_value(s_table, 0, 0, "ID");
-    lv_table_set_cell_value(s_table, 0, 1, "Typ");
+    lv_table_set_cell_value(s_table, 0, 1, "Type");
     lv_table_set_cell_value(s_table, 0, 2, "Len");
-    lv_table_set_cell_value(s_table, 0, 3, "Daten");
+    lv_table_set_cell_value(s_table, 0, 3, "Data");
     lv_table_set_cell_value(s_table, 0, 4, "dt/ms");
     lv_table_set_cell_value(s_table, 0, 5, "Count");
     lv_table_set_column_width(s_table, 0, 90);    // ID
@@ -1160,9 +1160,9 @@ void can_trace_view_create(void)
     lbl       = lv_obj_get_child(make_button(scr, 251,  70, phys_cb, "Phys"), 0); s_physbtn_lbl = lbl;
     s_profbtn = make_button(scr, 329, 110, profile_cb, "...");     s_profbtn_lbl = lv_obj_get_child(s_profbtn, 0);
     s_chbtn   = make_button(scr, 447,  75, channel_cb, "CAN 0");   s_chbtn_lbl   = lv_obj_get_child(s_chbtn, 0);
-    s_actbtn  = make_button(scr, 530, 125, active_cb,  "Aktiv: aus"); s_actbtn_lbl = lv_obj_get_child(s_actbtn, 0);
-    s_wifibtn = make_button(scr, 663, 125, wifi_cb,    "WLAN: aus");  s_wifibtn_lbl = lv_obj_get_child(s_wifibtn, 0);
-    s_evtbtn  = make_button(scr, 796,  95, evt_cb,     "EVT: aus");   s_evtbtn_lbl  = lv_obj_get_child(s_evtbtn, 0);
+    s_actbtn  = make_button(scr, 530, 125, active_cb,  "Active: off"); s_actbtn_lbl = lv_obj_get_child(s_actbtn, 0);
+    s_wifibtn = make_button(scr, 663, 125, wifi_cb,    "Wi-Fi: off"); s_wifibtn_lbl = lv_obj_get_child(s_wifibtn, 0);
+    s_evtbtn  = make_button(scr, 796,  95, evt_cb,     "EVT: off");   s_evtbtn_lbl  = lv_obj_get_child(s_evtbtn, 0);
 
     // Statuszeile eigene Zeile ueber den Buttons (kollidiert weder mit Buttons noch FPS-Overlay)
     s_stats = lv_label_create(scr);
@@ -1190,20 +1190,20 @@ void can_trace_view_create(void)
         lv_obj_t *t = lv_label_create(b);
         lv_obj_set_style_text_font(t, &lv_font_montserrat_26, 0);
         lv_obj_set_style_text_color(t, lv_color_white(), 0);
-        lv_label_set_text(t, "KEINE SD-KARTE");
+        lv_label_set_text(t, "NO SD CARD");
 
         lv_obj_t *s = lv_label_create(b);
         lv_obj_set_width(s, lv_pct(100));
         lv_obj_set_style_text_font(s, &lv_font_montserrat_20, 0);
         lv_obj_set_style_text_color(s, lv_color_white(), 0);
         lv_obj_set_style_text_align(s, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text(s, "Standardwerte: keine Aufzeichnung, kein EVT, kein WLAN.\n"
-                             "Karte einstecken und Geraet neu starten.");
+        lv_label_set_text(s, "Default settings: no recording, no EVT, no Wi-Fi.\n"
+                             "Insert a card and restart the device.");
 
         lv_obj_t *h = lv_label_create(b);
         lv_obj_set_style_text_font(h, &lv_font_montserrat_16, 0);
         lv_obj_set_style_text_color(h, lv_color_hex(0xFFD0D0), 0);
-        lv_label_set_text(h, "(Antippen zum Ausblenden)");
+        lv_label_set_text(h, "(tap to hide)");
     }
 
     lv_timer_create(refresh_cb, 100, NULL);         // 10 Hz Render

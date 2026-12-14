@@ -245,21 +245,21 @@ bool dbc_load(const char *path, dbc_table_t *t, char *err, size_t errn)
     memset(t, 0, sizeof(*t));
     err[0] = '\0';
     FILE *f = fopen(path, "rb");
-    if (!f) { snprintf(err, errn, "Datei nicht gefunden"); return false; }
+    if (!f) { snprintf(err, errn, "file not found"); return false; }
     fseek(f, 0, SEEK_END);
     long fl = ftell(f);
     fseek(f, 0, SEEK_SET);
     if (fl <= 0 || (unsigned long)fl > DBC_MAX_BYTES) {
         fclose(f);
-        snprintf(err, errn, "Datei leer oder groesser als %u KB", (unsigned)(DBC_MAX_BYTES / 1024));
+        snprintf(err, errn, "file empty or larger than %u KB", (unsigned)(DBC_MAX_BYTES / 1024));
         return false;
     }
     size_t len = (size_t)fl;
     char *buf = heap_caps_malloc(len + 1, MALLOC_CAP_SPIRAM);
-    if (!buf) { fclose(f); snprintf(err, errn, "kein Speicher"); return false; }
+    if (!buf) { fclose(f); snprintf(err, errn, "out of memory"); return false; }
     size_t rd = fread(buf, 1, len, f);
     fclose(f);
-    if (rd != len) { heap_caps_free(buf); snprintf(err, errn, "Lesefehler"); return false; }
+    if (rd != len) { heap_caps_free(buf); snprintf(err, errn, "read error"); return false; }
     buf[len] = '\0';
     t->crc32 = esp_rom_crc32_le(0, (const uint8_t *)buf, len);
 
@@ -274,7 +274,7 @@ bool dbc_load(const char *path, dbc_table_t *t, char *err, size_t errn)
     }
     n_vt /= 2;
     if (n_bo > DBC_MAX_MSGS || n_sg > DBC_MAX_SIGS) {
-        heap_caps_free(buf); snprintf(err, errn, "zu viele Botschaften/Signale (%d/%d)", n_bo, n_sg); return false;
+        heap_caps_free(buf); snprintf(err, errn, "too many messages/signals (%d/%d)", n_bo, n_sg); return false;
     }
 
     strpool_t sp = { .utf8 = is_utf8((const uint8_t *)buf, len) };
@@ -285,7 +285,7 @@ bool dbc_load(const char *path, dbc_table_t *t, char *err, size_t errn)
     dbc_val_t *vt = heap_caps_calloc(n_vt ? n_vt : 1, sizeof(dbc_val_t), MALLOC_CAP_SPIRAM);
     int i_bo = 0, i_sg = 0, i_vt = 0, lineno = 0, mux = 0, flt = 0, badlen = 0, vtcut = 0;
     bool ok = sp.pool && tm && ts && vt;
-    if (!ok) snprintf(err, errn, "kein Speicher");
+    if (!ok) snprintf(err, errn, "out of memory");
 
     // Durchgang 2: lesen
     for (const char *p = buf, *e; ok && p < buf + len; p = e + 1) {
@@ -298,37 +298,37 @@ bool dbc_load(const char *path, dbc_table_t *t, char *err, size_t errn)
             const char *q = p + 4; uint64_t id, dlc;
             if (!get_u64(&q, le, &id) || !get_word(&q, le, &w, &wn) || !expect(&q, le, ':') ||
                 !get_u64(&q, le, &dlc) || id > 0xFFFFFFFFull || dlc > 255) {
-                snprintf(err, errn, "Zeile %d: BO_ nicht lesbar", lineno); ok = false; break;
+                snprintf(err, errn, "line %d: BO_ not readable", lineno); ok = false; break;
             }
             tmsg_t *m = &tm[i_bo++];
             m->raw_id = (uint32_t)id; m->dlc = (uint8_t)dlc; m->sig_first = i_sg; m->sig_n = 0;
-            if (!(m->name = pool_put(&sp, w, wn))) { snprintf(err, errn, "kein Speicher"); ok = false; }
+            if (!(m->name = pool_put(&sp, w, wn))) { snprintf(err, errn, "out of memory"); ok = false; }
             continue;
         }
         const char *q = skip_ws(p, le);
         if (q > p && !strncmp(q, "SG_ ", 4)) {
-            if (i_bo == 0) { snprintf(err, errn, "Zeile %d: SG_ vor dem ersten BO_", lineno); ok = false; break; }
+            if (i_bo == 0) { snprintf(err, errn, "line %d: SG_ before the first BO_", lineno); ok = false; break; }
             // SG_ <name> [mux] : <start>|<len>@<0|1><+|-> (<factor>,<offset>) [<min>|<max>] "<unit>"
             q += 4;
             const char *mw; size_t mwn; uint64_t st, ln;
             double fac, off, mn, mx; float facf, offf;
-            if (!get_word(&q, le, &w, &wn)) { snprintf(err, errn, "Zeile %d: SG_ nicht lesbar", lineno); ok = false; break; }
+            if (!get_word(&q, le, &w, &wn)) { snprintf(err, errn, "line %d: SG_ not readable", lineno); ok = false; break; }
             bool is_mux = false;
             const char *q2 = skip_ws(q, le);
             if (q2 < le && *q2 != ':') { if (get_tok(&q, le, &mw, &mwn)) is_mux = true; }
             if (!expect(&q, le, ':') || !get_u64(&q, le, &st) || !expect(&q, le, '|') || !get_u64(&q, le, &ln) ||
                 !expect(&q, le, '@') || q >= le || (*q != '0' && *q != '1') || q + 1 >= le || (q[1] != '+' && q[1] != '-')) {
-                snprintf(err, errn, "Zeile %d: SG_ nicht lesbar", lineno); ok = false; break;
+                snprintf(err, errn, "line %d: SG_ not readable", lineno); ok = false; break;
             }
             bool intel = *q == '1', sgn = q[1] == '-';
             q += 2;
             if (!expect(&q, le, '(') || !get_num(&q, le, ',', &fac, &facf) || !get_num(&q, le, ')', &off, &offf) ||
                 !expect(&q, le, '[') || !get_num(&q, le, '|', &mn, NULL) || !get_num(&q, le, ']', &mx, NULL) ||
                 !expect(&q, le, '"')) {
-                snprintf(err, errn, "Zeile %d: SG_ Skalierung nicht lesbar", lineno); ok = false; break;
+                snprintf(err, errn, "line %d: SG_ scaling not readable", lineno); ok = false; break;
             }
             const char *us = q; while (q < le && *q != '"') q++;
-            if (q >= le) { snprintf(err, errn, "Zeile %d: SG_ Einheit nicht lesbar", lineno); ok = false; break; }
+            if (q >= le) { snprintf(err, errn, "line %d: SG_ unit not readable", lineno); ok = false; break; }
             tsig_t *s = &ts[i_sg++];
             tm[i_bo - 1].sig_n++;
             s->start = (uint16_t)(st > 4095 ? 4095 : st); s->len = (uint8_t)(ln > 255 ? 255 : ln);
@@ -342,7 +342,7 @@ bool dbc_load(const char *path, dbc_table_t *t, char *err, size_t errn)
                 s->unit = pool_put(&sp, "\xC2\xB0" "C", 3);                  // einheitlich °C
             else
                 s->unit = pool_put(&sp, us, un);
-            if (!s->name || !s->unit) { snprintf(err, errn, "kein Speicher"); ok = false; }
+            if (!s->name || !s->unit) { snprintf(err, errn, "out of memory"); ok = false; }
             continue;
         }
         if (!strncmp(p, "VAL_ ", 5)) {
@@ -370,7 +370,7 @@ bool dbc_load(const char *path, dbc_table_t *t, char *err, size_t errn)
                 if (s && i_vt < n_vt && cnt < 255) {
                     vt[i_vt].val = (int32_t)v;
                     vt[i_vt].txt = pool_put(&sp, ts0, (size_t)(r - ts0));
-                    if (!vt[i_vt].txt) { snprintf(err, errn, "kein Speicher"); ok = false; break; }
+                    if (!vt[i_vt].txt) { snprintf(err, errn, "out of memory"); ok = false; break; }
                     i_vt++; cnt++;
                 } else if (s && cnt >= 255) vtcut++;
                 r++;
@@ -401,14 +401,14 @@ bool dbc_load(const char *path, dbc_table_t *t, char *err, size_t errn)
             for (int j = 0; j < tm[k].sig_n; j++) if (!ts[tm[k].sig_first + j].skip) c++;
             if (c) { n_msg++; n_sig += c; }
         }
-        if (!n_msg) { snprintf(err, errn, "keine nutzbaren Botschaften"); ok = false; }
+        if (!n_msg) { snprintf(err, errn, "no usable messages"); ok = false; }
     }
     dbc_msg_t *msgs = NULL; dbc_sig_t *sigs = NULL;
     if (ok) {
         qsort(tm, (size_t)i_bo, sizeof(tmsg_t), cmp_msg);
         msgs = heap_caps_calloc((size_t)n_msg, sizeof(dbc_msg_t), MALLOC_CAP_SPIRAM);
         sigs = heap_caps_calloc((size_t)n_sig, sizeof(dbc_sig_t), MALLOC_CAP_SPIRAM);
-        if (!msgs || !sigs) { snprintf(err, errn, "kein Speicher"); ok = false; }
+        if (!msgs || !sigs) { snprintf(err, errn, "out of memory"); ok = false; }
     }
     if (ok) {
         int im = 0, is = 0;

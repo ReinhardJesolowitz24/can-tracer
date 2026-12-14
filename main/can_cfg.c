@@ -61,10 +61,10 @@ static bool ini_read(const char *file, ini_cb_t cb, void *ctx)
     FILE *f = fopen(path, "rb");
     if (!f) return false;
     char *buf = heap_caps_malloc(CFG_FILE_MAX + 1, MALLOC_CAP_SPIRAM);
-    if (!buf) { fclose(f); msg("%s: kein Speicher", file); return true; }
+    if (!buf) { fclose(f); msg("%s: out of memory", file); return true; }
     size_t n = fread(buf, 1, CFG_FILE_MAX + 1, f);
     fclose(f);
-    if (n > CFG_FILE_MAX) { msg("%s: groesser als 16 KB - ignoriert", file); heap_caps_free(buf); return true; }
+    if (n > CFG_FILE_MAX) { msg("%s: larger than 16 KB - ignored", file); heap_caps_free(buf); return true; }
     buf[n] = '\0';
     char sec[24] = "";
     int line = 0;
@@ -79,7 +79,7 @@ static bool ini_read(const char *file, ini_cb_t cb, void *ctx)
         if (!*s || *s == ';' || *s == '#') continue;
         if (*s == '[') {
             char *e = strchr(s, ']');
-            if (!e) { msg("%s Z.%d: Abschnitt ohne ]", file, line); sec[0] = '\0'; continue; }
+            if (!e) { msg("%s L%d: section without ]", file, line); sec[0] = '\0'; continue; }
             *e = '\0';
             strlcpy(sec, trim(s + 1), sizeof(sec));
             for (char *c = sec; *c; c++) *c = (char)tolower((unsigned char)*c);
@@ -87,12 +87,12 @@ static bool ini_read(const char *file, ini_cb_t cb, void *ctx)
             continue;
         }
         char *eq = strchr(s, '=');
-        if (!eq) { msg("%s Z.%d: Zeile ohne =", file, line); continue; }
+        if (!eq) { msg("%s L%d: line without =", file, line); continue; }
         *eq = '\0';
         char *key = trim(s), *val = trim(eq + 1);
         if (*val == '"') {                                    // "..." woertlich (z.B. Passwort mit ; oder #)
             char *e = strchr(val + 1, '"');
-            if (!e) { msg("%s Z.%d: schliessendes \" fehlt", file, line); continue; }
+            if (!e) { msg("%s L%d: closing \" missing", file, line); continue; }
             *e = '\0'; val++;
         } else {                                              // Kommentar: ; oder # nach Leerzeichen
             for (char *c = val; *c; c++)
@@ -188,29 +188,29 @@ static void gen_cb(void *ctx, const char *file, int line, const char *sec, const
 {
     (void)ctx;
     bool known_sec = !strcmp(sec, "general") || !strcmp(sec, "wifi");
-    if (!key) { if (!known_sec) msg("%s Z.%d: unbekannter Abschnitt", file, line); return; }
+    if (!key) { if (!known_sec) msg("%s L%d: unknown section", file, line); return; }
     if (!known_sec) return;
     uint32_t u;
     if (!strcmp(sec, "general") && !strcmp(key, "start_profile")) {
         if (p_u32(val, &u) && u >= 1 && u <= CFG_N_PROFILES) s_gen.start_profile = (int)u - 1;
-        else msg("%s Z.%d: start_profile ungueltig (1/2)", file, line);
+        else msg("%s L%d: start_profile invalid (1/2)", file, line);
     } else if (!strcmp(sec, "general") && !strcmp(key, "start_channel")) {
         if (p_u32(val, &u) && u <= 1) s_gen.start_channel = (int)u;
-        else msg("%s Z.%d: start_channel ungueltig (0/1)", file, line);
+        else msg("%s L%d: start_channel invalid (0/1)", file, line);
     } else if (!strcmp(sec, "wifi") && !strcmp(key, "ssid")) {
         if (strlen(val) >= 1 && strlen(val) <= 32) strlcpy(s_gen.ssid, val, sizeof(s_gen.ssid));
-        else msg("%s Z.%d: ssid leer oder zu lang", file, line);
+        else msg("%s L%d: ssid empty or too long", file, line);
     } else if (!strcmp(sec, "wifi") && !strcmp(key, "password")) {
         if (strlen(val) <= 64) strlcpy(s_gen.password, val, sizeof(s_gen.password));
-        else msg("%s Z.%d: password zu lang", file, line);
+        else msg("%s L%d: password too long", file, line);
     } else if (!strcmp(sec, "wifi") && !strcmp(key, "ntp_server")) {
         if (strlen(val) < sizeof(s_gen.ntp_server)) strlcpy(s_gen.ntp_server, val, sizeof(s_gen.ntp_server));
-        else msg("%s Z.%d: ntp_server zu lang", file, line);
+        else msg("%s L%d: ntp_server too long", file, line);
     } else if (!strcmp(sec, "wifi") && !strcmp(key, "timezone")) {
         if (strlen(val) >= 3 && strlen(val) < sizeof(s_gen.timezone)) strlcpy(s_gen.timezone, val, sizeof(s_gen.timezone));
-        else msg("%s Z.%d: timezone ungueltig", file, line);
+        else msg("%s L%d: timezone invalid", file, line);
     } else {
-        msg("%s Z.%d: unbekannter Schluessel %s", file, line, key);
+        msg("%s L%d: unknown key %s", file, line, key);
     }
 }
 
@@ -236,11 +236,11 @@ static void prof_cb(void *ctx, const char *file, int line, const char *sec, cons
     if (!key) {
         if (S_evt) c->evt_sec = true;
         else if (S_act) c->act_sec = true;
-        else if (!S_prof && !S_bus) msg("%s Z.%d: unbekannter Abschnitt", file, line);
+        else if (!S_prof && !S_bus) msg("%s L%d: unknown section", file, line);
         return;
     }
     uint32_t u; double d; bool b;
-#define BAD(flag, k) do { msg("%s Z.%d: %s ungueltig", file, line, k); c->flag = true; } while (0)
+#define BAD(flag, k) do { msg("%s L%d: %s invalid", file, line, k); c->flag = true; } while (0)
     if (S_prof && !strcmp(key, "name")) {
         if (!*val) { BAD(bus_err, key); return; }
         strlcpy(p->name, val, 11);                                   // max. 10 Byte
@@ -248,11 +248,11 @@ static void prof_cb(void *ctx, const char *file, int line, const char *sec, cons
             size_t n = 10;                                           // nicht mitten in einer UTF-8-Folge kuerzen
             while (n > 0 && ((uint8_t)val[n] & 0xC0) == 0x80) n--;
             p->name[n] = '\0';
-            msg("%s Z.%d: name auf 10 Zeichen gekuerzt", file, line);
+            msg("%s L%d: name cut to 10 characters", file, line);
         }
     } else if (S_prof && !strcmp(key, "dbc")) {
         if (is_83(val)) strlcpy(p->dbc_file, val, sizeof(p->dbc_file));
-        else msg("%s Z.%d: dbc muss ein 8.3-Dateiname sein", file, line);
+        else msg("%s L%d: dbc must be an 8.3 file name", file, line);
     } else if (S_bus && !strcmp(key, "mode")) {
         if (!strcasecmp(val, "classic")) p->fd = false;
         else if (!strcasecmp(val, "fd")) p->fd = true;
@@ -300,7 +300,7 @@ static void prof_cb(void *ctx, const char *file, int line, const char *sec, cons
         }
         if (ok) { p->act_len = (uint8_t)n; c->have_act_data = true; } else BAD(act_err, key);
     } else if (S_prof || S_bus || S_evt || S_act) {
-        msg("%s Z.%d: unbekannter Schluessel %s", file, line, key);
+        msg("%s L%d: unknown key %s", file, line, key);
     }
 #undef BAD
 }
@@ -324,14 +324,14 @@ static void load_profile(int idx)
     p->file_found = s_gen.sd_ok && ini_read(p->file, prof_cb, &c);
 
     // Bus
-    if (p->fd && !c.have_dbr) { msg("%s: data_bitrate fehlt (mode = fd)", p->file); c.bus_err = true; }
+    if (p->fd && !c.have_dbr) { msg("%s: data_bitrate missing (mode = fd)", p->file); c.bus_err = true; }
     if (p->fd && c.have_dbr && p->data_bitrate < p->bitrate) { msg("%s: data_bitrate < bitrate", p->file); c.bus_err = true; }
     if (!c.bus_err && !bit_timing(p->bitrate, c.sp, c.sjw, false, &p->nbtcfg, &sp_real)) {
-        msg("%s: bitrate/sample_point mit 40 MHz nicht darstellbar", p->file); c.bus_err = true;
+        msg("%s: bitrate/sample_point not possible with 40 MHz", p->file); c.bus_err = true;
     }
     p->dbtcfg = 0x000E0303u;                                          // Classic: Datenphase ungenutzt
     if (!c.bus_err && p->fd && !bit_timing(p->data_bitrate, c.dsp, 25, true, &p->dbtcfg, &dsp_real)) {
-        msg("%s: data_bitrate/data_sample_point nicht darstellbar", p->file); c.bus_err = true;
+        msg("%s: data_bitrate/data_sample_point not possible", p->file); c.bus_err = true;
     }
     p->bus_ok = !c.bus_err;
     if (!p->bus_ok) {                                                 // sicherer Rueckfall (listen-only)
@@ -348,23 +348,23 @@ static void load_profile(int idx)
         char path[48], err[80];
         snprintf(path, sizeof(path), "%s/%s", BSP_SD_MOUNT_POINT, p->dbc_file);
         if (!dbc_load(path, &p->dbc, err, sizeof(err))) msg("%s (%s): %s", p->dbc_file, p->file, err);
-        else if (p->dbc.skipped) msg("%s: %d Signale nicht unterstuetzt (uebersprungen)", p->dbc_file, p->dbc.skipped);
+        else if (p->dbc.skipped) msg("%s: %d signals not supported (skipped)", p->dbc_file, p->dbc.skipped);
     }
 
     // EVT
     if (c.evt_sec && !c.evt_err) {
         bool ok = true;
-        if (!p->dbc.msgs) { msg("%s: [event] braucht eine DBC", p->file); ok = false; }
+        if (!p->dbc.msgs) { msg("%s: [event] needs a DBC", p->file); ok = false; }
         else if (!c.evt_msg[0] || !c.evt_sig[0] || !c.have_above || !c.have_below) {
-            msg("%s: [event] unvollstaendig", p->file); ok = false;
+            msg("%s: [event] incomplete", p->file); ok = false;
         } else {
             uint32_t id; bool ext;
             p->evt_msg = isdigit((unsigned char)c.evt_msg[0]) && p_id(c.evt_msg, &id, &ext)
                          ? dbc_find(&p->dbc, id, ext) : dbc_find_name(&p->dbc, c.evt_msg);
             p->evt_sig = dbc_find_sig(p->evt_msg, c.evt_sig);
-            if (!p->evt_msg)      { msg("%s: [event] Botschaft nicht in der DBC", p->file); ok = false; }
-            else if (!p->evt_sig) { msg("%s: [event] Signal nicht in der Botschaft", p->file); ok = false; }
-            else if (!(p->evt_below < p->evt_above)) { msg("%s: [event] arm_below muss < trigger_above sein", p->file); ok = false; }
+            if (!p->evt_msg)      { msg("%s: [event] message not in the DBC", p->file); ok = false; }
+            else if (!p->evt_sig) { msg("%s: [event] signal not in the message", p->file); ok = false; }
+            else if (!(p->evt_below < p->evt_above)) { msg("%s: [event] arm_below must be < trigger_above", p->file); ok = false; }
         }
         p->evt_ok = ok;
     }
@@ -372,7 +372,7 @@ static void load_profile(int idx)
 
     // Aktiv
     if (c.act_sec && !c.act_err && c.act_enabled) {
-        if (!c.have_act_id || !c.have_act_data) msg("%s: [active] id und data noetig", p->file);
+        if (!c.have_act_id || !c.have_act_data) msg("%s: [active] needs id and data", p->file);
         else p->act_ok = true;
     }
     if (!p->bus_ok) p->act_ok = false;
@@ -446,8 +446,8 @@ void can_cfg_load(void)
     strlcpy(s_gen.timezone, "MEZ-1MESZ,M3.5.0,M10.5.0/3", sizeof(s_gen.timezone));
     esp_err_t e = bsp_sdcard_mount();
     s_gen.sd_ok = (e == ESP_OK || e == ESP_ERR_INVALID_STATE);
-    if (!s_gen.sd_ok) msg("SD-Karte nicht lesbar - Standardwerte");
-    else if (!ini_read("TRACER.CFG", gen_cb, NULL)) msg("TRACER.CFG fehlt - Standardwerte, WLAN aus");
+    if (!s_gen.sd_ok) msg("SD card not readable - defaults");
+    else if (!ini_read("TRACER.CFG", gen_cb, NULL)) msg("TRACER.CFG missing - defaults, Wi-Fi off");
     s_gen.wifi_ok = s_gen.ssid[0] != '\0';
     for (int i = 0; i < CFG_N_PROFILES; i++) load_profile(i);
 #if CT_DBC_TEST
