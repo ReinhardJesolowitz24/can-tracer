@@ -22,6 +22,7 @@ C0, C1, PWR, GND, OFF = '#1f63c6', '#16884a', '#d62828', '#222222', '#9aa4b2'
 PCB_D, PCB_H = '#1b4a86', '#1f5ca8'          # board colours
 SILK, CREAM, SILVER, CHIP = '#ffffff', '#f1ede3', '#c9ced6', '#1c1c1c'
 YELLOW, TERM = '#f2c230', '#3fa34d'
+WARN = '#c1121f'                             # power requirement (red)
 W, H = 1830, 1140
 
 X0, Y0, SD = 80, 70, 0.5                     # display board: origin, scale (drawing based on 2000 x 1200)
@@ -132,6 +133,8 @@ def build_svg():
           SILK if hl else '#b9c8dc')
         if hl:
             marker(x2 + 18, (y1 + y2) / 2, 3)
+            # power requirement directly at the connector (measured 0.7 A, see README "Power supply")
+            t(x2 + 40, (y1 + y2) / 2 + 9, '5 V / min. 800 mA power supply', 26, weight='bold', fill=WARN)
 
     # bottom headers (pin pitch enlarged for readability)
     HP = 24
@@ -246,7 +249,7 @@ def build_svg():
         t(x + 40, 164.5, s, 12.5)
     notes = [('VIOA / VIOB on 3V3 (never 5V): the ESP32-P4 pins are not 5 V tolerant.', '#222'),
              ('120R jumper ON only if the tracer is at a bus end (bus total ≈ 60 Ω).', '#222'),
-             ('Power and flashing: connector "USB" (not "USB TO UART"), supply ≥ 800 mA.', '#222'),
+             ('Power and flashing: connector "USB" (not "USB TO UART"), 5 V supply min. 800 mA.', '#222'),
              ('GND: second pin next to BAT. BAT, 3V3, VO4 stay free.', '#222'),
              ('DC8~28V unused: 5 V comes via the 5V wire – never use both.', '#222'),
              ('CAN bus: H / L / G terminal of CAN_0 or CAN_1 (one channel active at a time).', '#222')]
