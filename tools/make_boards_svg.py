@@ -246,15 +246,15 @@ def build_svg():
         t(x + 40, 164.5, s, 12.5)
     notes = [('VIOA / VIOB on 3V3 (never 5V): the ESP32-P4 pins are not 5 V tolerant.', '#222'),
              ('120R jumper ON only if the tracer is at a bus end (bus total ≈ 60 Ω).', '#222'),
-             ('Power and flashing: connector "USB" (not "USB TO UART").', '#222'),
+             ('Power and flashing: connector "USB" (not "USB TO UART"), supply ≥ 800 mA.', '#222'),
              ('GND: second pin next to BAT. BAT, 3V3, VO4 stay free.', '#222'),
-             ('DC8~28V unused: the HAT gets 5 V / GND from the yellow header.', '#222'),
+             ('DC8~28V unused: 5 V comes via the 5V wire – never use both.', '#222'),
              ('CAN bus: H / L / G terminal of CAN_0 or CAN_1 (one channel active at a time).', '#222')]
     for i, (s, col) in enumerate(notes):
         y = 208 + 30 * i
         marker(1121, y - 4, i + 1)
         t(1142, y + 1, s, 12.5, fill=col)
-    t(1110, 208 + 30 * len(notes) + 8, 'Details: README, sections "Wiring" and "Jumpers on the HAT".', 11.5, fill='#555', italic=True)
+    t(1110, 208 + 30 * len(notes) + 8, 'Details: README, sections "Wiring", "Power supply" and "Jumpers on the HAT".', 11.5, fill='#555', italic=True)
 
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
             f'font-family="Segoe UI, Helvetica, Arial, sans-serif">\n<rect width="{W}" height="{H}" fill="#ffffff"/>\n'

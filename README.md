@@ -34,7 +34,7 @@ Priorities of the design: a complete trace first, display frame rate second.
 | 2× cable PH2.0 12-pin → Dupont female | display board headers → yellow pin header of the HAT | included with the display board |
 | 1× cable PH2.0 4-pin → Dupont female | 5 V from the CAN connector of the display board (only the 5V wire is used) | included with the display board |
 | microSD card, FAT32, up to 32 GB | recordings and configuration | |
-| USB-C power supply (5 V) or PC | power **and** flashing via the connector labelled **"USB"** (not "USB TO UART") | |
+| USB-C power supply 5 V, **at least 800 mA** | power **and** flashing via the connector labelled **"USB"** (not "USB TO UART"); the tracer draws about 0.7 A, see [Power supply](#power-supply) | |
 
 The HAT is **not** plugged onto a Raspberry Pi header; its 40-pin header stays unused.
 All connections go through the **yellow 12-pin header** on the edge of the HAT.
@@ -93,6 +93,21 @@ The same wiring drawn on both boards (back of the display board, component side 
   to do so if drawing and firmware table disagree. `python tools/make_boards_svg.py` does the same for
   `docs/wiring_boards.svg` (it uses the same `WIRES` list).
 
+### Power supply
+
+Both boards run from **one** 5 V supply at the connector labelled **"USB"** of the display board; the
+HAT gets its 5 V through the 5V wire from the 4-pin CAN connector.
+
+- **Current draw: about 0.7 A** (measured with a USB meter: trace running, Wi-Fi on, REC on). Use a USB
+  power supply or port that delivers **at least 800 mA**. A standard USB 2.0 port limited to 500 mA is
+  **not** enough.
+- The DC8~28V terminal of the HAT feeds the HAT's own 5 V regulator, whose output is the same 5 V rail as
+  the 5V pin of the yellow header. Use **either the 5V wire or the DC8~28V terminal, never both** – two
+  sources on one rail would feed back into the display board and the USB port.
+- This project uses the 5V wire: both boards are switched on and off together, so the P4 never drives
+  the SPI lines into an unpowered HAT.
+- The GND wire is required in any case (reference for the SPI and interrupt signals).
+
 ### Jumpers on the HAT
 
 | Jumper | Setting | Short reason |
@@ -102,7 +117,8 @@ The same wiring drawn on both boards (back of the display board, component side 
 | **120R** next to the CAN_0 terminal | ON or OFF | termination of CAN_0, see below |
 | **120R** next to the CAN_1 terminal | ON or OFF | termination of CAN_1, see below |
 
-**Set VIOA and VIOB to 3V3 before the first power-on.** The DC8~28V terminal of the HAT stays unused.
+**Set VIOA and VIOB to 3V3 before the first power-on.** The DC8~28V terminal of the HAT stays unused
+(see [Power supply](#power-supply)).
 
 #### VIOA / VIOB: 3.3 V, never 5 V
 
@@ -329,7 +345,8 @@ pip install esptool
 python -m esptool --chip esp32p4 -p COMx write_flash 0x0 can_tracer_v0.1.0_esp32p4_merged.bin
 ```
 
-- Connect the PC to the connector labelled **"USB"** on the display board.
+- Connect the PC to the connector labelled **"USB"** on the display board. For operation the port or
+  power supply must deliver at least 800 mA (see [Power supply](#power-supply)).
 - The image is built for **ESP32-P4 chip revision v1.x** (esptool prints the revision when it
   connects). Chips of revision v3.x need a build from source with the matching chip revision setting.
 - The SD card files (`TRACER.CFG`, `DBCn.CFG`, `*.DBC`) are not part of the image; see

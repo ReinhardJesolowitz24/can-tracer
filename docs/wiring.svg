@@ -128,7 +128,7 @@
 <text x="758" y="856" font-size="12" text-anchor="start" font-weight="bold" fill="#222">120R ON / OFF</text>
 <text x="872" y="856" font-size="12" text-anchor="start" font-weight="normal" fill="#333">termination per channel: ON only at a bus end (bus total 60 Ω)</text>
 <text x="758" y="880" font-size="12" text-anchor="start" font-weight="bold" fill="#222">DC8~28V</text>
-<text x="872" y="880" font-size="12" text-anchor="start" font-weight="normal" fill="#333">unused – the HAT gets 5V/GND from the yellow header</text>
+<text x="872" y="880" font-size="12" text-anchor="start" font-weight="normal" fill="#333">unused – 5V comes via the 5V wire; never use both</text>
 <line x1="470" y1="32" x2="500" y2="32" stroke="#1f63c6" stroke-width="3"/>
 <text x="508" y="36" font-size="12" text-anchor="start" font-weight="normal" fill="#222">channel CAN_0</text>
 <line x1="620" y1="32" x2="650" y2="32" stroke="#16884a" stroke-width="3"/>

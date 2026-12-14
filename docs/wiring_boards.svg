@@ -340,15 +340,15 @@
 <text x="1142.0" y="239.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">120R jumper ON only if the tracer is at a bus end (bus total ≈ 60 Ω).</text>
 <circle cx="1121.0" cy="264.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
 <text x="1121.0" y="268.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">3</text>
-<text x="1142.0" y="269.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">Power and flashing: connector "USB" (not "USB TO UART").</text>
+<text x="1142.0" y="269.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">Power and flashing: connector "USB" (not "USB TO UART"), supply ≥ 800 mA.</text>
 <circle cx="1121.0" cy="294.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
 <text x="1121.0" y="298.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">4</text>
 <text x="1142.0" y="299.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">GND: second pin next to BAT. BAT, 3V3, VO4 stay free.</text>
 <circle cx="1121.0" cy="324.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
 <text x="1121.0" y="328.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">5</text>
-<text x="1142.0" y="329.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">DC8~28V unused: the HAT gets 5 V / GND from the yellow header.</text>
+<text x="1142.0" y="329.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">DC8~28V unused: 5 V comes via the 5V wire – never use both.</text>
 <circle cx="1121.0" cy="354.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
 <text x="1121.0" y="358.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">6</text>
 <text x="1142.0" y="359.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">CAN bus: H / L / G terminal of CAN_0 or CAN_1 (one channel active at a time).</text>
-<text x="1110.0" y="396.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#555" font-style="italic">Details: README, sections "Wiring" and "Jumpers on the HAT".</text>
+<text x="1110.0" y="396.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#555" font-style="italic">Details: README, sections "Wiring", "Power supply" and "Jumpers on the HAT".</text>
 </svg>

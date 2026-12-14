@@ -151,7 +151,7 @@ def build_svg():
     lines = [('VIOA → 3V3A', 'logic level CAN_0 – never 5V (ESP32-P4 is not 5 V tolerant)', C0),
              ('VIOB → 3V3B', 'logic level CAN_1 – never 5V', C1),
              ('120R ON / OFF', 'termination per channel: ON only at a bus end (bus total 60 Ω)', '#222'),
-             ('DC8~28V', 'unused – the HAT gets 5V/GND from the yellow header', '#222')]
+             ('DC8~28V', 'unused – 5V comes via the 5V wire; never use both', '#222')]
     for i, (a, b, col) in enumerate(lines):
         t(JX - 2, JY + 18 + 24 * i, a, 12, 'start', 'bold', col)
         t(JX + 112, JY + 18 + 24 * i, b, 12, 'start', 'normal', '#333')
