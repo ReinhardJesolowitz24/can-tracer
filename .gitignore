@@ -17,3 +17,5 @@ sdkconfig.defaults.bak_*
 *.DBC
 !sdcard_example/*.DBC
 main/*_secret.h
+# Python-Cache der Werkzeuge
+__pycache__/

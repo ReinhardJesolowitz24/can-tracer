@@ -1,0 +1,354 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1830 1140" width="1830" height="1140" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+<rect width="1830" height="1140" fill="#ffffff"/>
+<rect x="87.5" y="72.5" width="990.0" height="592.5" rx="14" fill="#1b4a86" stroke="#0f2e57" stroke-width="1.2"/>
+<circle cx="110.0" cy="92.5" r="14.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="110.0" cy="92.5" r="6.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<circle cx="1052.5" cy="92.5" r="14.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="1052.5" cy="92.5" r="6.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<circle cx="110.0" cy="640.0" r="14.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="110.0" cy="640.0" r="6.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<circle cx="1052.5" cy="640.0" r="14.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="1052.5" cy="640.0" r="6.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<circle cx="195.0" cy="140.0" r="46.0" fill="#b9a76a" stroke="#7d6b33" stroke-width="2"/>
+<circle cx="195.0" cy="140.0" r="30.0" fill="#d9c98f" stroke="none" stroke-width="1.2"/>
+<text x="235.0" y="198.0" font-size="12" text-anchor="start" font-weight="normal" fill="#ffffff">RTC</text>
+<rect x="99.0" y="122.5" width="20.0" height="25.0" rx="3" fill="#3a3f45" stroke="none" stroke-width="1.2"/>
+<text x="127.5" y="139.0" font-size="9" text-anchor="start" font-weight="normal" fill="#ffffff">RESET</text>
+<rect x="99.0" y="175.0" width="20.0" height="25.0" rx="3" fill="#3a3f45" stroke="none" stroke-width="1.2"/>
+<text x="127.5" y="191.5" font-size="9" text-anchor="start" font-weight="normal" fill="#ffffff">BOOT</text>
+<rect x="262.5" y="77.5" width="55.0" height="35.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<text x="290.0" y="128.5" font-size="11" text-anchor="middle" font-weight="normal" fill="#ffffff">SPK</text>
+<rect x="707.5" y="92.5" width="52.5" height="35.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<text x="733.8" y="143.5" font-size="11" text-anchor="middle" font-weight="normal" fill="#ffffff">BAT</text>
+<rect x="850.0" y="75.0" width="82.5" height="97.5" rx="4" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<text x="891.2" y="121.8" font-size="11" text-anchor="middle" font-weight="bold" fill="#333">ESP32-C6</text>
+<text x="891.2" y="136.8" font-size="10" text-anchor="middle" font-weight="normal" fill="#333">Wi-Fi 6</text>
+<rect x="962.5" y="76.0" width="37.5" height="19.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<text x="981.0" y="110.0" font-size="9" text-anchor="middle" font-weight="normal" fill="#ffffff">C6-UART</text>
+<rect x="1050.0" y="137.5" width="22.5" height="52.5" rx="3" fill="#3a3f45" stroke="none" stroke-width="1.2"/>
+<text x="1037.5" y="185.0" font-size="9" text-anchor="start" font-weight="normal" fill="#ffffff" transform="rotate(-90 1037.5 185.0)">ON  OFF</text>
+<rect x="512.5" y="205.0" width="137.5" height="37.5" rx="3" fill="#e6e2d6" stroke="#8a7f6a" stroke-width="1.2"/>
+<text x="581.2" y="258.5" font-size="11" text-anchor="middle" font-weight="normal" fill="#ffffff">CAMERA</text>
+<rect x="537.5" y="330.0" width="117.5" height="40.0" rx="3" fill="#e6e2d6" stroke="#8a7f6a" stroke-width="1.2"/>
+<rect x="532.5" y="370.0" width="130.0" height="40.0" rx="3" fill="#c46a1c" stroke="none" stroke-width="1.2"/>
+<rect x="372.5" y="330.0" width="132.5" height="107.5" rx="5" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<text x="438.8" y="360.0" font-size="13" text-anchor="middle" font-weight="bold" fill="#333">ESP32-P4-Core</text>
+<text x="438.8" y="380.0" font-size="10" text-anchor="middle" font-weight="normal" fill="#333">ESP32-P4 + 32 MB PSRAM</text>
+<rect x="685.0" y="202.5" width="255.0" height="362.5" fill="none" stroke="#9db7dc" stroke-width="1.2"/>
+<text x="812.5" y="383.8" font-size="12" text-anchor="middle" font-weight="normal" fill="#9db7dc" font-style="italic">back of the 7" display</text>
+<text x="400.0" y="517.5" font-size="14" text-anchor="start" font-weight="bold" fill="#ffffff">ESP32-P4-WIFI6-Touch-LCD-7B</text>
+<text x="400.0" y="537.5" font-size="11" text-anchor="start" font-weight="normal" fill="#cfe0f5" font-style="italic">back side (connectors facing you)</text>
+<rect x="540.0" y="552.5" width="100.0" height="87.5" rx="3" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<text x="590.0" y="600.2" font-size="11" text-anchor="middle" font-weight="bold" fill="#333">TF card</text>
+<rect x="92.5" y="235.0" width="35.0" height="75.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<text x="133.5" y="247.9" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">SCL</text>
+<text x="133.5" y="266.6" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">SDA</text>
+<text x="133.5" y="285.4" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">GND</text>
+<text x="133.5" y="304.1" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">VCC</text>
+<rect x="161.5" y="237.0" width="38.0" height="15.0" rx="2" fill="#ffffff" stroke="none" stroke-width="1.2"/>
+<text x="180.5" y="248.0" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#1b4a86">I2C</text>
+<rect x="92.5" y="322.5" width="35.0" height="70.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<text x="133.5" y="334.8" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">TXD</text>
+<text x="133.5" y="352.2" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">RXD</text>
+<text x="133.5" y="369.8" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">GND</text>
+<text x="133.5" y="387.2" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">VCC</text>
+<rect x="161.5" y="324.5" width="38.0" height="15.0" rx="2" fill="#ffffff" stroke="none" stroke-width="1.2"/>
+<text x="180.5" y="335.5" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#1b4a86">UART</text>
+<rect x="92.5" y="522.5" width="35.0" height="72.5" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<text x="133.5" y="535.1" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">B</text>
+<text x="133.5" y="553.2" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">A</text>
+<text x="133.5" y="571.3" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">GND</text>
+<text x="133.5" y="589.4" font-size="8.5" text-anchor="start" font-weight="normal" fill="#b9c8dc">5V</text>
+<rect x="161.5" y="524.5" width="38.0" height="15.0" rx="2" fill="#ffffff" stroke="none" stroke-width="1.2"/>
+<text x="180.5" y="535.5" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#1b4a86">RS485</text>
+<rect x="92.5" y="412.0" width="36.0" height="96.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<rect x="162.5" y="392.0" width="38.0" height="15.0" rx="2" fill="#ffffff" stroke="none" stroke-width="1.2"/>
+<text x="181.5" y="403.0" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#1b4a86">CAN</text>
+<circle cx="110.5" cy="427.0" r="5.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="136.5" y="431.0" font-size="12" text-anchor="start" font-weight="normal" fill="#b9c8dc">L</text>
+<circle cx="110.5" cy="449.0" r="5.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="136.5" y="453.0" font-size="12" text-anchor="start" font-weight="normal" fill="#b9c8dc">H</text>
+<circle cx="110.5" cy="471.0" r="5.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="136.5" y="475.0" font-size="12" text-anchor="start" font-weight="normal" fill="#b9c8dc">GND</text>
+<circle cx="110.5" cy="493.0" r="5.0" fill="#d9c98f" stroke="#d62828" stroke-width="2.5"/>
+<text x="136.5" y="497.0" font-size="12" text-anchor="start" font-weight="bold" fill="#ffffff">5V</text>
+<text x="176.5" y="464.0" font-size="11" text-anchor="start" font-weight="normal" fill="#ffd166" font-style="italic">← L, H, GND: not connected</text>
+<text x="208.5" y="400.0" font-size="9" text-anchor="start" font-weight="normal" fill="#b9c8dc">NC 120R</text>
+<text x="208.5" y="413.0" font-size="9" text-anchor="start" font-weight="normal" fill="#b9c8dc" font-style="italic">(on-board CAN, unused)</text>
+<rect x="1020.0" y="327.5" width="55.0" height="87.5" rx="4" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<text x="1012.0" y="375.2" font-size="9.5" text-anchor="end" font-weight="normal" fill="#b9c8dc">USB-OTG</text>
+<rect x="1020.0" y="452.5" width="55.0" height="62.5" rx="4" fill="#c9ced6" stroke="#ffd166" stroke-width="1.2"/>
+<text x="1012.0" y="487.8" font-size="11" text-anchor="end" font-weight="bold" fill="#ffffff">USB</text>
+<circle cx="1093.0" cy="483.8" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1093.0" y="488.2" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">3</text>
+<rect x="1020.0" y="545.0" width="55.0" height="65.0" rx="4" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<text x="1012.0" y="581.5" font-size="9.5" text-anchor="end" font-weight="normal" fill="#b9c8dc">USB TO UART</text>
+<rect x="204.0" y="612.0" width="292.0" height="36.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<circle cx="218.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="222.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 222.5 606.0)">3V3</text>
+<circle cx="242.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="246.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 246.5 606.0)">GND</text>
+<circle cx="266.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="270.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 270.5 606.0)">IO2</text>
+<circle cx="290.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="294.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 294.5 606.0)">IO3</text>
+<circle cx="314.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="318.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 318.5 606.0)">IO4</text>
+<circle cx="338.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#16884a" stroke-width="3"/>
+<text x="342.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 342.5 606.0)">IO5</text>
+<circle cx="362.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#16884a" stroke-width="3"/>
+<text x="366.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 366.5 606.0)">IO28</text>
+<circle cx="386.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#16884a" stroke-width="3"/>
+<text x="390.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 390.5 606.0)">IO29</text>
+<circle cx="410.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#16884a" stroke-width="3"/>
+<text x="414.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 414.5 606.0)">IO30</text>
+<circle cx="434.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#16884a" stroke-width="3"/>
+<text x="438.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 438.5 606.0)">IO31</text>
+<circle cx="458.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#1f63c6" stroke-width="3"/>
+<text x="462.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 462.5 606.0)">IO34</text>
+<circle cx="482.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="486.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 486.5 606.0)">IO36</text>
+<rect x="669.0" y="612.0" width="292.0" height="36.0" rx="3" fill="#f1ede3" stroke="#8a7f6a" stroke-width="1.2"/>
+<circle cx="683.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="687.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 687.5 606.0)">BAT</text>
+<circle cx="707.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#222222" stroke-width="3"/>
+<text x="711.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 711.5 606.0)">GND</text>
+<circle cx="731.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="735.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 735.5 606.0)">3V3</text>
+<circle cx="755.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="759.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 759.5 606.0)">VO4</text>
+<circle cx="779.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="783.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 783.5 606.0)">GND</text>
+<circle cx="803.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="807.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 807.5 606.0)">IO46</text>
+<circle cx="827.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="831.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 831.5 606.0)">IO47</text>
+<circle cx="851.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#6b5f45" stroke-width="1"/>
+<text x="855.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#9fb3cc" transform="rotate(-90 855.5 606.0)">IO48</text>
+<circle cx="875.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#1f63c6" stroke-width="3"/>
+<text x="879.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 879.5 606.0)">IO49</text>
+<circle cx="899.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#1f63c6" stroke-width="3"/>
+<text x="903.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 903.5 606.0)">IO50</text>
+<circle cx="923.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#1f63c6" stroke-width="3"/>
+<text x="927.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 927.5 606.0)">IO51</text>
+<circle cx="947.0" cy="630.0" r="6.0" fill="#d9c98f" stroke="#1f63c6" stroke-width="3"/>
+<text x="951.5" y="606.0" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff" transform="rotate(-90 951.5 606.0)">IO52</text>
+<circle cx="647.0" cy="630.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="647.0" y="634.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">4</text>
+<rect x="1110.0" y="560.0" width="646.2" height="539.0" rx="14" fill="#1f5ca8" stroke="#123e78" stroke-width="1.2"/>
+<circle cx="1145.8" cy="593.0" r="15.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="1145.8" cy="593.0" r="7.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<circle cx="1720.5" cy="593.0" r="15.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="1720.5" cy="593.0" r="7.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<circle cx="1145.8" cy="1066.0" r="15.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="1145.8" cy="1066.0" r="7.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<circle cx="1720.5" cy="1066.0" r="15.0" fill="#e9ecef" stroke="#8d99a6" stroke-width="2"/>
+<circle cx="1720.5" cy="1066.0" r="7.0" fill="#7d8793" stroke="none" stroke-width="1.2"/>
+<rect x="1332.8" y="612.2" width="19.2" height="211.8" rx="8" fill="#ffffff" stroke="none" stroke-width="1.2"/>
+<rect x="1332.8" y="815.8" width="332.8" height="22.0" rx="10" fill="#ffffff" stroke="none" stroke-width="1.2"/>
+<rect x="1192.5" y="568.2" width="82.5" height="63.2" rx="4" fill="#3fa34d" stroke="#1f6a2b" stroke-width="1.2"/>
+<circle cx="1214.5" cy="598.5" r="14.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<circle cx="1253.0" cy="598.5" r="14.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<text x="1283.2" y="590.2" font-size="12" text-anchor="start" font-weight="bold" fill="#ffffff">DC8~28V</text>
+<text x="1283.2" y="612.2" font-size="10" text-anchor="start" font-weight="normal" fill="#cfe0f5" font-style="italic">unused</text>
+<circle cx="1299.8" cy="631.5" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1299.8" y="636.0" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">5</text>
+<rect x="1352.0" y="568.2" width="110.0" height="68.8" rx="4" fill="#3fa34d" stroke="#1f6a2b" stroke-width="1.2"/>
+<circle cx="1371.2" cy="601.2" r="15.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<text x="1371.2" y="661.8" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">H</text>
+<circle cx="1407.0" cy="601.2" r="15.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<text x="1407.0" y="661.8" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">L</text>
+<circle cx="1442.8" cy="601.2" r="15.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<text x="1442.8" y="661.8" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">G</text>
+<path d="M1352.0 672.8 H1462.0" stroke="#cfe0f5" stroke-width="1"/>
+<text x="1407.0" y="689.2" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">CAN_0</text>
+<rect x="1470.2" y="568.2" width="23.1" height="71.5" rx="3" fill="#f2c230" stroke="#a07d00" stroke-width="1.2"/>
+<text x="1500.5" y="584.8" font-size="9.5" text-anchor="start" font-weight="bold" fill="#ffffff">OFF</text>
+<text x="1500.5" y="609.5" font-size="9.5" text-anchor="start" font-weight="bold" fill="#ffffff">120R</text>
+<text x="1500.5" y="634.2" font-size="9.5" text-anchor="start" font-weight="bold" fill="#ffffff">ON</text>
+<rect x="1528.0" y="568.2" width="110.0" height="68.8" rx="4" fill="#3fa34d" stroke="#1f6a2b" stroke-width="1.2"/>
+<circle cx="1547.2" cy="601.2" r="15.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<text x="1547.2" y="661.8" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">H</text>
+<circle cx="1583.0" cy="601.2" r="15.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<text x="1583.0" y="661.8" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">L</text>
+<circle cx="1618.8" cy="601.2" r="15.0" fill="#cfd4da" stroke="#666" stroke-width="1.2"/>
+<text x="1618.8" y="661.8" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">G</text>
+<path d="M1528.0 672.8 H1638.0" stroke="#cfe0f5" stroke-width="1"/>
+<text x="1583.0" y="689.2" font-size="12" text-anchor="middle" font-weight="bold" fill="#ffffff">CAN_1</text>
+<rect x="1646.2" y="568.2" width="23.1" height="71.5" rx="3" fill="#f2c230" stroke="#a07d00" stroke-width="1.2"/>
+<text x="1676.5" y="584.8" font-size="9.5" text-anchor="start" font-weight="bold" fill="#ffffff">OFF</text>
+<text x="1676.5" y="609.5" font-size="9.5" text-anchor="start" font-weight="bold" fill="#ffffff">120R</text>
+<text x="1676.5" y="634.2" font-size="9.5" text-anchor="start" font-weight="bold" fill="#ffffff">ON</text>
+<circle cx="1742.5" cy="620.5" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1742.5" y="625.0" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">2</text>
+<circle cx="1495.0" cy="686.5" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1495.0" y="691.0" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">6</text>
+<rect x="1357.5" y="711.2" width="57.8" height="187.0" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<text x="1386.4" y="808.2" font-size="10" text-anchor="middle" font-weight="normal" fill="#cfd4da" transform="rotate(-90 1386.4 808.2)">DC/DC</text>
+<rect x="1503.2" y="785.5" width="101.8" height="96.2" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<text x="1554.1" y="837.1" font-size="9.5" text-anchor="middle" font-weight="normal" fill="#cfd4da">NSi8142</text>
+<rect x="1440.0" y="700.2" width="49.5" height="49.5" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<text x="1464.8" y="728.5" font-size="10" text-anchor="middle" font-weight="normal" fill="#cfd4da">2562FD</text>
+<rect x="1596.8" y="700.2" width="49.5" height="49.5" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<text x="1621.5" y="728.5" font-size="10" text-anchor="middle" font-weight="normal" fill="#cfd4da">2562FD</text>
+<rect x="1396.0" y="906.5" width="88.0" height="46.8" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<text x="1440.0" y="933.4" font-size="9.5" text-anchor="middle" font-weight="normal" fill="#cfd4da">MCP2518FD</text>
+<rect x="1596.8" y="906.5" width="88.0" height="46.8" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<text x="1640.8" y="933.4" font-size="9.5" text-anchor="middle" font-weight="normal" fill="#cfd4da">MCP2518FD</text>
+<rect x="1242.0" y="683.8" width="55.0" height="57.8" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<text x="1269.5" y="716.1" font-size="10" text-anchor="middle" font-weight="normal" fill="#cfd4da">MP1584</text>
+<rect x="1239.2" y="843.2" width="57.8" height="41.2" rx="2" fill="#1c1c1c" stroke="#000" stroke-width="1.2"/>
+<rect x="1327.2" y="912.0" width="35.8" height="41.2" rx="3" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<rect x="1530.8" y="912.0" width="35.8" height="41.2" rx="3" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<text x="1345.4" y="969.8" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#cfe0f5">40 MHz</text>
+<text x="1548.9" y="969.8" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#cfe0f5">40 MHz</text>
+<rect x="1206.2" y="760.8" width="44.0" height="68.8" rx="4" fill="#c9ced6" stroke="#7d8793" stroke-width="1.2"/>
+<rect x="1624.2" y="788.2" width="77.0" height="22.0" rx="2" fill="#2a2a2a" stroke="#000" stroke-width="1.2"/>
+<circle cx="1637.1" cy="799.2" r="3.0" fill="#d4af37" stroke="none" stroke-width="1.2"/>
+<circle cx="1662.8" cy="799.2" r="3.0" fill="#d4af37" stroke="none" stroke-width="1.2"/>
+<circle cx="1688.4" cy="799.2" r="3.0" fill="#d4af37" stroke="none" stroke-width="1.2"/>
+<rect x="1626.2" y="785.2" width="47.3" height="28.0" rx="2" fill="#f2c230" stroke="#a07d00" stroke-width="1.2"/>
+<text x="1662.8" y="780.0" font-size="10" text-anchor="middle" font-weight="bold" fill="#ffffff">3V3B   VIOB   5VB</text>
+<rect x="1624.2" y="851.5" width="77.0" height="22.0" rx="2" fill="#2a2a2a" stroke="#000" stroke-width="1.2"/>
+<circle cx="1637.1" cy="862.5" r="3.0" fill="#d4af37" stroke="none" stroke-width="1.2"/>
+<circle cx="1662.8" cy="862.5" r="3.0" fill="#d4af37" stroke="none" stroke-width="1.2"/>
+<circle cx="1688.4" cy="862.5" r="3.0" fill="#d4af37" stroke="none" stroke-width="1.2"/>
+<rect x="1626.2" y="848.5" width="47.3" height="28.0" rx="2" fill="#f2c230" stroke="#a07d00" stroke-width="1.2"/>
+<text x="1662.8" y="890.0" font-size="10" text-anchor="middle" font-weight="bold" fill="#ffffff">3V3A   VIOA   5VA</text>
+<circle cx="1728.8" cy="837.8" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1728.8" y="842.2" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">1</text>
+<circle cx="1198.0" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1222.6" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1247.2" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1271.8" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1296.3" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1320.9" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1345.5" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1370.1" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1394.7" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1419.3" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1443.8" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1468.4" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1493.0" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1517.6" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1542.2" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1566.8" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1591.4" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1615.9" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1640.5" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1665.1" cy="1046.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1198.0" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1222.6" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1247.2" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1271.8" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1296.3" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1320.9" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1345.5" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1370.1" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1394.7" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1419.3" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1443.8" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1468.4" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1493.0" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1517.6" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1542.2" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1566.8" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1591.4" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1615.9" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1640.5" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<circle cx="1665.1" cy="1068.8" r="4.5" fill="#2b2b2b" stroke="#cfd4da" stroke-width="1.2"/>
+<text x="1434.5" y="1090.8" font-size="10" text-anchor="middle" font-weight="normal" fill="#cfe0f5" font-style="italic">40-pin header: not used</text>
+<text x="1123.8" y="986.2" font-size="10" text-anchor="start" font-weight="bold" fill="#ffffff">PWR</text>
+<text x="1440.0" y="1016.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#ffffff">Waveshare 2-CH CAN FD HAT</text>
+<rect x="1116.6" y="654.6" width="25.3" height="290.4" rx="3" fill="#f2c230" stroke="#a07d00" stroke-width="1.2"/>
+<rect x="1122.6" y="661.2" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#16884a" stroke-width="2.5"/>
+<text x="1149.9" y="671.8" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">INT_1</text>
+<rect x="1122.6" y="685.2" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#16884a" stroke-width="2.5"/>
+<text x="1149.9" y="695.7" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">CE_1</text>
+<rect x="1122.6" y="709.2" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#16884a" stroke-width="2.5"/>
+<text x="1149.9" y="719.7" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">SCLK_1</text>
+<rect x="1122.6" y="733.2" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#16884a" stroke-width="2.5"/>
+<text x="1149.9" y="743.7" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">MOSI_1</text>
+<rect x="1122.6" y="757.2" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#16884a" stroke-width="2.5"/>
+<text x="1149.9" y="767.7" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">MISO_1</text>
+<rect x="1122.6" y="781.1" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#1f63c6" stroke-width="2.5"/>
+<text x="1149.9" y="791.6" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">INT_0</text>
+<rect x="1122.6" y="805.1" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#1f63c6" stroke-width="2.5"/>
+<text x="1149.9" y="815.6" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">CE_0</text>
+<rect x="1122.6" y="829.1" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#1f63c6" stroke-width="2.5"/>
+<text x="1149.9" y="839.6" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">SCLK_0</text>
+<rect x="1122.6" y="853.1" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#1f63c6" stroke-width="2.5"/>
+<text x="1149.9" y="863.6" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">MOSI_0</text>
+<rect x="1122.6" y="877.1" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#1f63c6" stroke-width="2.5"/>
+<text x="1149.9" y="887.6" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">MISO_0</text>
+<rect x="1122.6" y="901.0" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#222222" stroke-width="2.5"/>
+<text x="1149.9" y="911.5" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">GND</text>
+<rect x="1122.6" y="925.0" width="12.0" height="12.0" rx="1" fill="#3a3a3a" stroke="#d62828" stroke-width="2.5"/>
+<text x="1149.9" y="935.5" font-size="11.5" text-anchor="start" font-weight="bold" fill="#ffffff">5V</text>
+<path d="M92.5 493.0 C52.5 493.0, 52.5 533.0, 52.5 583.0 L52.5 630.0 C52.5 1080.0, 696.6 971.0, 1116.6 931.0" fill="none" stroke="#ffffff" stroke-width="6.0" stroke-linecap="round" opacity="0.85"/>
+<path d="M92.5 493.0 C52.5 493.0, 52.5 533.0, 52.5 583.0 L52.5 630.0 C52.5 1080.0, 696.6 971.0, 1116.6 931.0" fill="none" stroke="#d62828" stroke-width="3.6" stroke-linecap="round"/>
+<path d="M707.0 648.0 C707.0 858.7, 886.6 907.0, 1116.6 907.0" fill="none" stroke="#ffffff" stroke-width="6.0" stroke-linecap="round" opacity="0.85"/>
+<path d="M707.0 648.0 C707.0 858.7, 886.6 907.0, 1116.6 907.0" fill="none" stroke="#222222" stroke-width="3.6" stroke-linecap="round"/>
+<path d="M899.0 648.0 C899.0 850.3, 886.6 883.1, 1116.6 883.1" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M899.0 648.0 C899.0 850.3, 886.6 883.1, 1116.6 883.1" fill="none" stroke="#1f63c6" stroke-width="3" stroke-linecap="round"/>
+<path d="M947.0 648.0 C947.0 841.9, 886.6 859.1, 1116.6 859.1" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M947.0 648.0 C947.0 841.9, 886.6 859.1, 1116.6 859.1" fill="none" stroke="#1f63c6" stroke-width="3" stroke-linecap="round"/>
+<path d="M923.0 648.0 C923.0 833.5, 886.6 835.1, 1116.6 835.1" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M923.0 648.0 C923.0 833.5, 886.6 835.1, 1116.6 835.1" fill="none" stroke="#1f63c6" stroke-width="3" stroke-linecap="round"/>
+<path d="M875.0 648.0 C875.0 825.1, 886.6 811.1, 1116.6 811.1" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M875.0 648.0 C875.0 825.1, 886.6 811.1, 1116.6 811.1" fill="none" stroke="#1f63c6" stroke-width="3" stroke-linecap="round"/>
+<path d="M458.0 648.0 C458.0 816.7, 886.6 787.1, 1116.6 787.1" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M458.0 648.0 C458.0 816.7, 886.6 787.1, 1116.6 787.1" fill="none" stroke="#1f63c6" stroke-width="3" stroke-linecap="round"/>
+<path d="M410.0 648.0 C410.0 808.3, 886.6 763.2, 1116.6 763.2" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M410.0 648.0 C410.0 808.3, 886.6 763.2, 1116.6 763.2" fill="none" stroke="#16884a" stroke-width="3" stroke-linecap="round"/>
+<path d="M386.0 648.0 C386.0 799.9, 886.6 739.2, 1116.6 739.2" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M386.0 648.0 C386.0 799.9, 886.6 739.2, 1116.6 739.2" fill="none" stroke="#16884a" stroke-width="3" stroke-linecap="round"/>
+<path d="M362.0 648.0 C362.0 791.5, 886.6 715.2, 1116.6 715.2" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M362.0 648.0 C362.0 791.5, 886.6 715.2, 1116.6 715.2" fill="none" stroke="#16884a" stroke-width="3" stroke-linecap="round"/>
+<path d="M434.0 648.0 C434.0 783.1, 886.6 691.2, 1116.6 691.2" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M434.0 648.0 C434.0 783.1, 886.6 691.2, 1116.6 691.2" fill="none" stroke="#16884a" stroke-width="3" stroke-linecap="round"/>
+<path d="M338.0 648.0 C338.0 774.7, 886.6 667.2, 1116.6 667.2" fill="none" stroke="#ffffff" stroke-width="5.4" stroke-linecap="round" opacity="0.85"/>
+<path d="M338.0 648.0 C338.0 774.7, 886.6 667.2, 1116.6 667.2" fill="none" stroke="#16884a" stroke-width="3" stroke-linecap="round"/>
+<text x="1106.6" y="927.0" font-size="10.5" text-anchor="end" font-weight="bold" fill="#d62828" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">5V (CAN conn.)</text>
+<text x="1106.6" y="903.0" font-size="10.5" text-anchor="end" font-weight="bold" fill="#222222" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">GND</text>
+<text x="1106.6" y="831.1" font-size="10.5" text-anchor="end" font-weight="bold" fill="#1f63c6" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO51</text>
+<text x="1106.6" y="855.1" font-size="10.5" text-anchor="end" font-weight="bold" fill="#1f63c6" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO52</text>
+<text x="1106.6" y="879.1" font-size="10.5" text-anchor="end" font-weight="bold" fill="#1f63c6" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO50</text>
+<text x="1106.6" y="807.1" font-size="10.5" text-anchor="end" font-weight="bold" fill="#1f63c6" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO49</text>
+<text x="1106.6" y="783.1" font-size="10.5" text-anchor="end" font-weight="bold" fill="#1f63c6" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO34</text>
+<text x="1106.6" y="711.2" font-size="10.5" text-anchor="end" font-weight="bold" fill="#16884a" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO28</text>
+<text x="1106.6" y="735.2" font-size="10.5" text-anchor="end" font-weight="bold" fill="#16884a" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO29</text>
+<text x="1106.6" y="759.2" font-size="10.5" text-anchor="end" font-weight="bold" fill="#16884a" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO30</text>
+<text x="1106.6" y="687.2" font-size="10.5" text-anchor="end" font-weight="bold" fill="#16884a" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO31</text>
+<text x="1106.6" y="663.2" font-size="10.5" text-anchor="end" font-weight="bold" fill="#16884a" stroke="#ffffff" stroke-width="3" paint-order="stroke" stroke-linejoin="round">IO5</text>
+<text x="1110.0" y="92.0" font-size="20" text-anchor="start" font-weight="bold" fill="#222">Wiring: display board ↔ 2-CH CAN FD HAT</text>
+<text x="1110.0" y="116.0" font-size="12" text-anchor="start" font-weight="normal" fill="#555">Drawn after the boards (simplified, not to scale, connectors enlarged).</text>
+<text x="1110.0" y="133.0" font-size="12" text-anchor="start" font-weight="normal" fill="#555">Pin labels as printed on the PCBs; wire colours only for readability.</text>
+<line x1="1110" y1="160" x2="1142" y2="160" stroke="#1f63c6" stroke-width="4" stroke-linecap="round"/>
+<text x="1150.0" y="164.5" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">channel CAN_0</text>
+<line x1="1280" y1="160" x2="1312" y2="160" stroke="#16884a" stroke-width="4" stroke-linecap="round"/>
+<text x="1320.0" y="164.5" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">channel CAN_1</text>
+<line x1="1450" y1="160" x2="1482" y2="160" stroke="#d62828" stroke-width="4" stroke-linecap="round"/>
+<text x="1490.0" y="164.5" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">5 V supply</text>
+<line x1="1620" y1="160" x2="1652" y2="160" stroke="#222222" stroke-width="4" stroke-linecap="round"/>
+<text x="1660.0" y="164.5" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">ground</text>
+<circle cx="1121.0" cy="204.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1121.0" y="208.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">1</text>
+<text x="1142.0" y="209.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">VIOA / VIOB on 3V3 (never 5V): the ESP32-P4 pins are not 5 V tolerant.</text>
+<circle cx="1121.0" cy="234.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1121.0" y="238.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">2</text>
+<text x="1142.0" y="239.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">120R jumper ON only if the tracer is at a bus end (bus total ≈ 60 Ω).</text>
+<circle cx="1121.0" cy="264.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1121.0" y="268.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">3</text>
+<text x="1142.0" y="269.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">Power and flashing: connector "USB" (not "USB TO UART").</text>
+<circle cx="1121.0" cy="294.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1121.0" y="298.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">4</text>
+<text x="1142.0" y="299.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">GND: second pin next to BAT. BAT, 3V3, VO4 stay free.</text>
+<circle cx="1121.0" cy="324.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1121.0" y="328.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">5</text>
+<text x="1142.0" y="329.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">DC8~28V unused: the HAT gets 5 V / GND from the yellow header.</text>
+<circle cx="1121.0" cy="354.0" r="11.0" fill="#ffd166" stroke="#7a5a00" stroke-width="1.5"/>
+<text x="1121.0" y="358.5" font-size="13" text-anchor="middle" font-weight="bold" fill="#3a2a00">6</text>
+<text x="1142.0" y="359.0" font-size="12.5" text-anchor="start" font-weight="normal" fill="#222">CAN bus: H / L / G terminal of CAN_0 or CAN_1 (one channel active at a time).</text>
+<text x="1110.0" y="396.0" font-size="11.5" text-anchor="start" font-weight="normal" fill="#555" font-style="italic">Details: README, sections "Wiring" and "Jumpers on the HAT".</text>
+</svg>

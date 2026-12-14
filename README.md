@@ -61,6 +61,10 @@ Display board, CAN connector (PH2.0 4-pin): `5V  GND  H  L` (5V = board 5 V from
 
 ![Wiring between display board and HAT](docs/wiring.svg)
 
+The same wiring drawn on both boards (back of the display board, component side of the HAT):
+
+![Both boards with the wires between them](docs/wiring_boards.svg)
+
 | HAT (yellow header) | Display board | Header | Function |
 |---|---|---|---|
 | **5V** | **5V** | 4-pin CAN connector, pin "5V" | supply of the HAT (incl. its isolated DC/DC converter) – **required** |
@@ -86,7 +90,8 @@ Display board, CAN connector (PH2.0 4-pin): `5V  GND  H  L` (5V = board 5 V from
 - The pin assignment is defined in `main/mcp2518fd.c` (table `s_pins`). If you wire differently,
   change only this table – and, for an updated drawing, the list `WIRES` in
   `tools/make_wiring_svg.py`. `python tools/make_wiring_svg.py` regenerates `docs/wiring.svg` and refuses
-  to do so if drawing and firmware table disagree.
+  to do so if drawing and firmware table disagree. `python tools/make_boards_svg.py` does the same for
+  `docs/wiring_boards.svg` (it uses the same `WIRES` list).
 
 ### Jumpers on the HAT
 
@@ -312,6 +317,23 @@ no CAN transmission, no switching, no deleting.
 | `/api/frame?id=…&ext=0\|1` | JSON: last frame of one message (decoded if a DBC is loaded) |
 | `/api/logs` | JSON: files on the SD card |
 | `/log/<name>` | download of a recording (blocked while REC is running) |
+
+## Prebuilt firmware (no ESP-IDF needed)
+
+Each [release](../../releases) contains a single merged
+image `can_tracer_vX.Y.Z_esp32p4_merged.bin` (bootloader, partition table and application) and its
+SHA-256 checksum. Flash it to address `0x0` with [esptool](https://github.com/espressif/esptool):
+
+```
+pip install esptool
+python -m esptool --chip esp32p4 -p COMx write_flash 0x0 can_tracer_v0.1.0_esp32p4_merged.bin
+```
+
+- Connect the PC to the connector labelled **"USB"** on the display board.
+- The image is built for **ESP32-P4 chip revision v1.x** (esptool prints the revision when it
+  connects). Chips of revision v3.x need a build from source with the matching chip revision setting.
+- The SD card files (`TRACER.CFG`, `DBCn.CFG`, `*.DBC`) are not part of the image; see
+  [SD card configuration](#sd-card-configuration).
 
 ## Building and flashing
 
