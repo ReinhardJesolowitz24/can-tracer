@@ -289,11 +289,11 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
 - `time_s`: seconds since start-up, hardware timestamp of the start of frame (MCP2518FD).
 - `id`: hex, 3 digits for 11 bit; 8 digits with prefix `x` for 29 bit.
 - `fmt`: `STD` (Classic CAN) or `FD`.
-- Lines starting with `#` are comments: file header with profile, bus parameters, DBC file name and CRC32,
-  wall-clock time (if NTP is available), loss markers and the closing line of a recording:
+- Lines starting with `#` are comments: file header with channel (`CAN_0`/`CAN_1`), profile, bus parameters,
+  DBC file name and CRC32, wall-clock time (if NTP is available), loss markers and the closing line of a recording:
 
 ```
-# Start time 2026-12-14 10:00:00.000 CET (NTP) at time_s=12.709730, timestamps hardware (MCP2518FD, start of frame), Profile ...
+# Start time 2026-12-14 10:00:00.000 CET (NTP) at time_s=12.709730, timestamps hardware (MCP2518FD, start of frame), channel CAN_1, Profile ...
 # Time 2026-12-14 10:00:02.634 CET (NTP) at time_s=15.343563            (only if NTP arrived after the start)
 # LOSS: 40 frames dropped directly before this line (receive queue full)
 # LOSS: 60 lines dropped (SD buffer full), time_s=71.000000 to 71.064340
@@ -302,7 +302,7 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
 ```
 
   No `# LOSS:` line and `LOSSES: none` in the closing line means the recording is complete.
-  Firmware before 14.12.2026 wrote these lines in German; the check tools read both.
+  Firmware before 14.12.2026 wrote these lines in German (and without the channel); the check tools read both.
 
 ## Wi-Fi and web page
 

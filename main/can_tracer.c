@@ -144,5 +144,6 @@ const char *can_tracer_ts_desc(void) { return "software (TWAI, when read)"; }
 void can_tracer_set_channel(int ch) { (void)ch; }
 int  can_tracer_get_channel(void)   { return 0; }
 bool can_tracer_channel_ok(void)    { return true; }
+const char *can_tracer_channel_desc(void) { return "on-board (TWAI)"; }
 
 #endif // !USE_MCP2518FD

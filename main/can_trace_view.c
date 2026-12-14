@@ -487,12 +487,15 @@ static bool log_open_next(void)
     // 10.12.2026: Art der Zeitstempel in derselben Kommentarzeile (Pruefwerkzeuge erwarten EINE Kopfzeile)
     // 11.12.2026: + Profil/Busparameter/DBC (CRC32) - vorformatiert in can_cfg (Rueckverfolgbarkeit)
     // 14.12.2026: Kommentarzeilen englisch (Pruefwerkzeuge lesen alte deutsche und neue englische Zeilen)
-    int hlen = snprintf(hdr, sizeof(hdr), "# %sStart time %s (%s) at time_s=%lld.%06lld, timestamps %s, %s\n"
+    // 14.12.2026: + Kanal (CAN_0/CAN_1) - waehrend REC gesperrt, gilt also fuer die ganze Datei
+    int hlen = snprintf(hdr, sizeof(hdr), "# %sStart time %s (%s) at time_s=%lld.%06lld, timestamps %s, "
+                        "channel %s, %s\n"
                         "time_s;id;fmt;dlc;data\n",
                         CT_SD_STRESS ? "SD STRESS TEST " : CT_VERLUST_TEST ? "LOSS TEST " :
                         CT_EVT_TEST ? "EVT TEST " : "", uhr,
                         q ? q : "no NTP", (long long)(now_us / 1000000), (long long)(now_us % 1000000),
-                        can_tracer_ts_desc(), can_cfg_profile(can_tracer_get_profile())->desc);
+                        can_tracer_ts_desc(), can_tracer_channel_desc(),
+                        can_cfg_profile(can_tracer_get_profile())->desc);
     if (hlen < 0) hlen = 0;
     if (hlen > (int)sizeof(hdr) - 1) hlen = sizeof(hdr) - 1;
     if (s_lw.fill + (size_t)hlen > SDW_BUF_SIZE) {      // (nicht erreichbar: Rest < 1 Zeile)
@@ -1037,7 +1040,22 @@ static void table_draw_cb(lv_event_t *e)
 }
 
 static void freeze_cb(lv_event_t *e) { s_frozen = !s_frozen; }
-static void log_cb(lv_event_t *e)    { s_want_log = !s_want_log; }
+// 14.12.2026: Sperrzeit nach jedem REC-Umschalten. Der Touch meldete beim Stoppen einmal zwei Tipper
+// (0,33 s Abstand) -> REC aus und sofort wieder an (zusaetzliche 2-s-Datei). Gewolltes Stoppen und
+// Neustarten dauert laenger als die Sperrzeit.
+#define REC_LOCK_MS 1000
+static void log_cb(lv_event_t *e)
+{
+    static uint32_t last_ms;
+    static bool     done;
+    if (done && lv_tick_elaps(last_ms) < REC_LOCK_MS) {
+        ESP_LOGI("canlog", "REC-Tipp ignoriert (Sperrzeit %d ms nach letztem Umschalten)", REC_LOCK_MS);
+        return;
+    }
+    last_ms = lv_tick_get();
+    done = true;
+    s_want_log = !s_want_log;
+}
 static void clear_cb(lv_event_t *e)  { do_clear(); }
 static void phys_cb(lv_event_t *e)   { s_phys = !s_phys; }
 static void evt_cb(lv_event_t *e)

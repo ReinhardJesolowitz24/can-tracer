@@ -51,6 +51,7 @@ static double            s_above, s_below;
 static int               s_pre_s = 10, s_post_s = 10;
 static uint32_t          s_max_files = 100;
 static const char       *s_prof_desc = "";
+static const char       *s_ch_desc = "";       // 14.12.2026: Kanal bei EVT EIN (danach gesperrt)
 
 static volatile bool     s_on;              // Button
 static volatile bool     s_armed;           // nur ingest_task schreibt (ausser beim Einschalten)
@@ -129,6 +130,7 @@ void can_evt_set_enabled(bool on)
         s_above = c->evt_above; s_below = c->evt_below;
         s_pre_s = c->evt_pre_s; s_post_s = c->evt_post_s; s_max_files = (uint32_t)c->evt_max_files;
         s_prof_desc = c->desc;
+        s_ch_desc = can_tracer_channel_desc();   // Kanalwechsel ist bei EVT EIN/busy gesperrt
         if (!s_busy) {                       // Vorgeschichte erst ab jetzt (alte Ringinhalte ungueltig)
             taskENTER_CRITICAL(&s_mux);
             s_start_seq = s_head;
@@ -264,9 +266,10 @@ static bool open_file(void)
     static char hdr[640];                            // static: logger_task-Stack schonen (nur diese Task)
     int n = snprintf(hdr, sizeof(hdr),
                      "# Event %s%s.%s > %g %s (armed below %g %s): trigger t=%.6f s, value %s, window -%d s/+%d s"
-                     ", time %s (%s), timestamps %s, %s\n",
+                     ", time %s (%s), timestamps %s, channel %s, %s\n",
                      s_trig_auto ? "[EVT TEST auto] " : "", s_msg->name, s_sig->name, s_above, s_sig->unit, s_below, s_sig->unit,
-                     s_trig_ts / 1e6, val, s_pre_s, s_post_s, uhr, q ? q : "no NTP", can_tracer_ts_desc(), s_prof_desc);
+                     s_trig_ts / 1e6, val, s_pre_s, s_post_s, uhr, q ? q : "no NTP", can_tracer_ts_desc(),
+                     s_ch_desc, s_prof_desc);
     if (n < 0) n = 0;
     if (n > (int)sizeof(hdr) - 2) { n = sizeof(hdr) - 2; hdr[n++] = '\n'; }   // (gekuerzt, Zeile bleibt ganz)
     static const char kopf[] = "time_s;id;fmt;dlc;data\n";

@@ -767,6 +767,7 @@ void can_tracer_set_channel(int ch)
 }
 int  can_tracer_get_channel(void) { return s_ch; }
 bool can_tracer_channel_ok(void)  { return s_ch_ok; }
+const char *can_tracer_channel_desc(void) { return s_ch == 0 ? "CAN_0" : "CAN_1"; }
 
 void can_tracer_set_profile(can_profile_t p)
 {

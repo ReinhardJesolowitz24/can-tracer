@@ -49,6 +49,9 @@ const char   *can_tracer_profile_name(can_profile_t p);  // Knopftext aus der Ko
 void can_tracer_set_channel(int ch);     // asynchron, wirkt nach wenigen ms; gesperrt im Aktiv-Modus
 int  can_tracer_get_channel(void);       // aktuell AKTIVER Kanal (0/1)
 bool can_tracer_channel_ok(void);        // SPI-/Init-Pruefung des aktiven Kanals bestanden
+// 14.12.2026: Name des aktiven Kanals fuer Dateikoepfe ("CAN_0"/"CAN_1" = Klemme auf dem HAT).
+// Gilt fuer die ganze Datei: Kanalwechsel ist bei laufendem REC/EVT gesperrt.
+const char *can_tracer_channel_desc(void);
 
 // --- Aktiv-Modus (Default AUS): Tracer ACKt Frames und sendet zyklisch eine Keep-Alive-Botschaft,
 //     damit ein einzelnes Steuergeraet ohne Restbus wach bleibt. Nur erlaubt, wenn das aktive Profil
