@@ -115,13 +115,13 @@ static bool http_bufs(httpd_req_t *req)
     if (!s_outbuf) s_outbuf = heap_caps_malloc(OUT_CAP, MALLOC_CAP_SPIRAM);
     if (!s_snap)   s_snap   = heap_caps_malloc(SNAP_MAX * sizeof(can_id_info_t), MALLOC_CAP_SPIRAM);
     if (s_outbuf && s_snap) return true;
-    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "kein Speicher");
+    httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
     return false;
 }
 
 static esp_err_t send_json(httpd_req_t *req, out_t *o)
 {
-    if (o->ovf) { httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "Antwort zu gross"); return ESP_FAIL; }
+    if (o->ovf) { httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "response too large"); return ESP_FAIL; }
     httpd_resp_set_type(req, "application/json; charset=utf-8");   // "°C" auch fuer Nicht-Browser-Clients
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     return httpd_resp_send(req, o->b, o->n);
@@ -320,7 +320,7 @@ static esp_err_t frame_get(httpd_req_t *req)
     char q[64] = "", v[16] = "";
     if (httpd_req_get_url_query_str(req, q, sizeof(q)) != ESP_OK ||
         httpd_query_key_value(q, "id", v, sizeof(v)) != ESP_OK) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Parameter id fehlt, z.B. /api/frame?id=0x123");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "parameter id missing, e.g. /api/frame?id=0x123");
         return ESP_FAIL;
     }
     uint32_t id  = strtoul(v, NULL, 16);
@@ -331,7 +331,7 @@ static esp_err_t frame_get(httpd_req_t *req)
     int n = can_trace_view_snapshot(s_snap, SNAP_MAX);
     const can_id_info_t *c = NULL;
     for (int i = 0; i < n; i++) if (s_snap[i].id == id && s_snap[i].ext == ext) { c = &s_snap[i]; break; }
-    if (!c) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "ID nicht gesehen"); return ESP_FAIL; }
+    if (!c) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "ID not seen"); return ESP_FAIL; }
 
     int64_t now = esp_timer_get_time();
     const dbc_msg_t *m = dbc_find(&can_cfg_profile(can_tracer_get_profile())->dbc, c->id, c->ext);
@@ -417,31 +417,31 @@ static esp_err_t log_download(httpd_req_t *req)
     size_t n = strcspn(p, "?");
     if (n >= sizeof(name)) n = sizeof(name) - 1;
     memcpy(name, p, n); name[n] = '\0';
-    if (!log_name_ok(name)) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "unbekannte Datei"); return ESP_FAIL; }
+    if (!log_name_ok(name)) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "unknown file"); return ESP_FAIL; }
 
     char active[16];
     if (can_log_active_name(active, sizeof(active)) && strcmp(active, name) == 0) {
         httpd_resp_set_status(req, "409 Conflict");
-        httpd_resp_sendstr(req, "Aufnahme laeuft noch - erst Log am Tracer stoppen");
+        httpd_resp_sendstr(req, "recording still running - stop Log on the tracer first");
         return ESP_FAIL;
     }
-    if (!can_log_sd_mount()) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "keine SD-Karte"); return ESP_FAIL; }
+    if (!can_log_sd_mount()) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no SD card"); return ESP_FAIL; }
 
     static uint8_t *buf = NULL;            // httpd bedient Anfragen nacheinander -> static ok
     if (!buf) buf = heap_caps_aligned_alloc(64, DL_BLOCK, MALLOC_CAP_SPIRAM | MALLOC_CAP_DMA);
     if (!buf) buf = heap_caps_malloc(DL_BLOCK, MALLOC_CAP_SPIRAM);
-    if (!buf) { httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "kein Speicher"); return ESP_FAIL; }
+    if (!buf) { httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory"); return ESP_FAIL; }
 
     // Am Tracer kann "Alle Logs loeschen" laufen: dann nicht oeffnen (FATFS ohne Dateisperre)
     if (!can_log_dl_begin()) {
         httpd_resp_set_status(req, "503 Service Unavailable");
-        httpd_resp_sendstr(req, "SD-Karte wird gerade geloescht");
+        httpd_resp_sendstr(req, "SD card is being cleared");
         return ESP_FAIL;
     }
     char path[64];
     snprintf(path, sizeof(path), "%s/%s", BSP_SD_MOUNT_POINT, name);
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { can_log_dl_end(); httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "Datei nicht gefunden"); return ESP_FAIL; }
+    if (fd < 0) { can_log_dl_end(); httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "file not found"); return ESP_FAIL; }
 
     char disp[64];
     snprintf(disp, sizeof(disp), "attachment; filename=\"%s\"", name);

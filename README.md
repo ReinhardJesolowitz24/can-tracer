@@ -23,7 +23,7 @@ Priorities of the design: a complete trace first, display frame rate second.
 | Classic CAN 500 kbit/s, ~920 frames/s | long runs of 2 h and 7.6 h without frame loss, 1 GiB file change, 20+ event files checked against the main recording |
 | CAN FD | configuration and bit timing implemented, no load test yet |
 | Channels | the HAT has two channels; **one channel is active at a time** (selected on the display) |
-| User interface | on-screen texts in English; serial log and code comments are in German |
+| User interface | display and web page in English; serial log and code comments are in German |
 
 ## Hardware
 

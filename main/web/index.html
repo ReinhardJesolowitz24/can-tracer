@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="de">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -47,44 +47,44 @@
 <header>
   <h1>CAN-Tracer</h1>
   <span id="prof" class="badge">–</span>
-  <span id="akt" class="badge" hidden>AKTIV (sendet)</span>
+  <span id="akt" class="badge" hidden>ACTIVE (TX)</span>
   <span id="ids" class="badge">IDs: –</span>
-  <span id="upt" class="badge">Laufzeit: –</span>
-  <span id="lat" class="badge">Antwort: –</span>
+  <span id="upt" class="badge">Uptime: –</span>
+  <span id="lat" class="badge">Response: –</span>
   <span class="sp"></span>
   <input id="filt" placeholder="Filter ID / Name" size="16">
-  <button id="pause" title="Anzeige anhalten (der Tracer zeichnet weiter auf)">Pause</button>
+  <button id="pause" title="Freeze the display (the tracer keeps recording)">Pause</button>
 </header>
 <main>
   <section>
-    <h2>Botschaften</h2>
+    <h2>Messages</h2>
     <table>
-      <thead><tr><th>ID</th><th>Name</th><th class="num">Len</th><th>Daten</th>
-        <th class="num">Δt [ms]</th><th class="num">Anzahl</th><th class="num">Alter [s]</th></tr></thead>
+      <thead><tr><th>ID</th><th>Name</th><th class="num">Len</th><th>Data</th>
+        <th class="num">Δt [ms]</th><th class="num">Count</th><th class="num">Age [s]</th></tr></thead>
       <tbody id="tb"></tbody>
     </table>
   </section>
   <section id="detail">
-    <h2>Signale</h2>
-    <div id="dk" class="leer">Zeile links anklicken, um die Signale einer Botschaft zu sehen.</div>
+    <h2>Signals</h2>
+    <div id="dk" class="leer">Click a row on the left to see the signals of a message.</div>
     <table id="dt" hidden>
-      <thead><tr><th>Signal</th><th>Wert</th><th class="num">Rohwert</th></tr></thead>
+      <thead><tr><th>Signal</th><th>Value</th><th class="num">Raw</th></tr></thead>
       <tbody id="db"></tbody>
     </table>
   </section>
   <section id="logs" class="voll">
-    <h2>Aufzeichnungen (SD-Karte)
-      <span class="rechts"><span id="sdinfo"></span> &nbsp; <button id="lrefr">Aktualisieren</button></span></h2>
+    <h2>Recordings (SD card)
+      <span class="rechts"><span id="sdinfo"></span> &nbsp; <button id="lrefr">Refresh</button></span></h2>
     <div id="lk" class="leer" style="padding:10px;color:var(--dim)">–</div>
     <table id="lt" hidden>
-      <thead><tr><th>Datei</th><th class="num">Größe</th><th></th></tr></thead>
+      <thead><tr><th>File</th><th class="num">Size</th><th></th></tr></thead>
       <tbody id="lb"></tbody>
     </table>
   </section>
 </main>
-<footer>Nur lesend: über diese Seite wird nichts auf den CAN-Bus gesendet und nichts umgeschaltet.
-  Grau = länger nicht empfangen. Orange = Wert hat sich in der letzten Sekunde geändert.
-  Während eines Downloads pausiert die Live-Anzeige kurz (der Tracer selbst zeichnet weiter auf).</footer>
+<footer>Read-only: this page never sends anything on the CAN bus and never switches anything.
+  Grey = not received for a while. Orange = value changed within the last second.
+  During a download the live view pauses briefly (the tracer itself keeps recording).</footer>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -101,12 +101,12 @@ async function getJson(url) {
   const r = await fetch(url, { cache: "no-store" });
   if (!r.ok) throw new Error("HTTP " + r.status);
   const j = await r.json();
-  $("lat").textContent = "Antwort: " + Math.round(performance.now() - t0) + " ms";
+  $("lat").textContent = "Response: " + Math.round(performance.now() - t0) + " ms";
   $("lat").className = "badge";
   return j;
 }
 function verbindungWeg(e) {
-  $("lat").textContent = "keine Verbindung"; $("lat").className = "badge err";
+  $("lat").textContent = "no connection"; $("lat").className = "badge err";
 }
 
 function hexBytes(k, hex, now) {
@@ -124,7 +124,7 @@ function zeigeIds(j) {
   $("prof").textContent = j.profile;
   $("akt").hidden = !j.active; $("akt").className = "badge act";
   $("ids").textContent = "IDs: " + j.n;
-  $("upt").textContent = "Laufzeit: " + Math.floor(j.uptime_ms / 1000) + " s";
+  $("upt").textContent = "Uptime: " + Math.floor(j.uptime_ms / 1000) + " s";
   const f = $("filt").value.trim().toLowerCase(), now = performance.now();
   let h = "";
   for (const c of j.ids) {
@@ -146,9 +146,9 @@ function zeigeFrame(j) {
   const now = performance.now(), k = key(j.id, j.ext);
   $("dk").className = "kopf";
   $("dk").innerHTML = `<b class="mono">${j.id}</b> <span class="nm">${esc(j.name || "")}</span>` +
-    ` &nbsp; Len ${j.len} &nbsp; Δt ${j.dt_ms.toFixed(1)} ms &nbsp; Anzahl ${j.count}<br>` +
+    ` &nbsp; Len ${j.len} &nbsp; Δt ${j.dt_ms.toFixed(1)} ms &nbsp; Count ${j.count}<br>` +
     `<span class="mono">${(j.data.match(/../g) || []).join(" ")}</span>` +
-    (j.dbc ? "" : `<br><span style="color:var(--dim)">keine Signalbeschreibung (DBC) für diese Botschaft / dieses Profil</span>`);
+    (j.dbc ? "" : `<br><span style="color:var(--dim)">no signal description (DBC) for this message / profile</span>`);
   let h = "";
   for (const s of j.signals) {
     const sk = k + "/" + s.n;
@@ -179,24 +179,24 @@ function groesse(b) {
   return b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : b >= 1024 ? (b / 1024).toFixed(0) + " KB" : b + " B";
 }
 async function ladeLogs() {
-  $("lk").hidden = false; $("lk").textContent = "lädt …";
+  $("lk").hidden = false; $("lk").textContent = "loading …";
   try {
     const j = await getJson("/api/logs");
-    if (!j.mounted) { $("lk").textContent = "Keine SD-Karte eingebunden (Karte gesteckt? FAT32?)."; $("lt").hidden = true; $("sdinfo").textContent = ""; return; }
-    $("sdinfo").textContent = `frei ${(j.free_mb / 1024).toFixed(1)} von ${(j.total_mb / 1024).toFixed(1)} GB`;
+    if (!j.mounted) { $("lk").textContent = "No SD card mounted (card inserted? FAT32?)."; $("lt").hidden = true; $("sdinfo").textContent = ""; return; }
+    $("sdinfo").textContent = `${(j.free_mb / 1024).toFixed(1)} GB free of ${(j.total_mb / 1024).toFixed(1)} GB`;
     const files = j.files.sort((a, b) => b.name.localeCompare(a.name));   // neueste zuerst
     let h = "";
     for (const f of files) {
       const laeuft = j.active === f.name;
       h += `<tr><td class="mono">${esc(f.name)}</td><td class="num">${groesse(f.size)}</td><td>` +
-           (laeuft ? `<span class="rec">Aufnahme läuft</span>`
-                   : `<a href="/log/${encodeURIComponent(f.name)}" download>herunterladen</a>`) + `</td></tr>`;
+           (laeuft ? `<span class="rec">recording</span>`
+                   : `<a href="/log/${encodeURIComponent(f.name)}" download>download</a>`) + `</td></tr>`;
     }
     $("lb").innerHTML = h;
     $("lt").hidden = !files.length;
     $("lk").hidden = !!files.length;
-    $("lk").textContent = "Noch keine Aufzeichnungen (am Tracer „Log“ drücken).";
-  } catch (e) { $("lk").textContent = "Fehler beim Laden der Liste: " + e.message; }
+    $("lk").textContent = "No recordings yet (press “Log” on the tracer).";
+  } catch (e) { $("lk").textContent = "Error loading the list: " + e.message; }
 }
 $("lrefr").addEventListener("click", ladeLogs);
 
@@ -204,11 +204,11 @@ $("tb").addEventListener("click", ev => {
   const tr = ev.target.closest("tr"); if (!tr) return;
   sel = { id: tr.dataset.id, ext: tr.dataset.ext === "1" };
   for (const r of $("tb").rows) r.classList.toggle("sel", r === tr);
-  $("db").innerHTML = ""; $("dk").textContent = "lädt …";
+  $("db").innerHTML = ""; $("dk").textContent = "loading …";
 });
 $("pause").addEventListener("click", () => {
   paused = !paused;
-  $("pause").textContent = paused ? "Weiter" : "Pause";
+  $("pause").textContent = paused ? "Resume" : "Pause";
   $("pause").classList.toggle("on", paused);
 });
 loopIds(); loopFrame(); ladeLogs();
