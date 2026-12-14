@@ -113,7 +113,7 @@ static volatile uint32_t  s_log_parts = 0;          // Dateiwechsel in dieser Au
 // 11.12.2026: nachgereichte Uhrzeit. Hatte der Dateikopf noch keine NTP-Zeit (REC kurz nach dem Einschalten),
 // formatiert logger_task sie, sobald NTP da ist, nach s_uhr_line; ingest_task setzt die Zeile EINMAL vor die
 // naechste Frame-Zeile (gleicher Send -> nie zwischen VERLUST-Vermerk und zugehoeriger Zeile):
-//   "# Uhrzeit 2026-12-11 08:49:30.123 MEZ (NTP) bei time_s=12.345678"
+//   "# Time 2026-12-11 08:49:30.123 CET (NTP) at time_s=12.345678"   (bis 14.12.2026: "# Uhrzeit ... bei ...")
 // Damit ist jede Zeile der Datei auf Uhrzeit umrechenbar. Uebergabe: logger schreibt Text, dann
 // s_uhr_ready (release); ingest liest ready (acquire), sendet, setzt s_uhr_done.
 static char               s_uhr_line[128];
@@ -418,8 +418,8 @@ static void ingest_task(void *arg)
                 M = (int)U;
             }
             if (sb_lost) {
-                M += snprintf(mk + M, sizeof(mk) - M, "# VERLUST: %" PRIu32 " Zeilen verworfen (SD-Puffer voll), "
-                              "time_s=%lld.%06lld bis %lld.%06lld\n", sb_lost,
+                M += snprintf(mk + M, sizeof(mk) - M, "# LOSS: %" PRIu32 " lines dropped (SD buffer full), "
+                              "time_s=%lld.%06lld to %lld.%06lld\n", sb_lost,
                               (long long)(sb_t0 / 1000000), (long long)(sb_t0 % 1000000),
                               (long long)(sb_t1 / 1000000), (long long)(sb_t1 % 1000000));
             }
@@ -486,11 +486,12 @@ static bool log_open_next(void)
     // ohne Gleitkomma-printf (logger_task-Stack ist knapp bemessen)
     // 10.12.2026: Art der Zeitstempel in derselben Kommentarzeile (Pruefwerkzeuge erwarten EINE Kopfzeile)
     // 11.12.2026: + Profil/Busparameter/DBC (CRC32) - vorformatiert in can_cfg (Rueckverfolgbarkeit)
-    int hlen = snprintf(hdr, sizeof(hdr), "# %sStart Uhrzeit %s (%s) bei time_s=%lld.%06lld, Zeitstempel %s, %s\n"
+    // 14.12.2026: Kommentarzeilen englisch (Pruefwerkzeuge lesen alte deutsche und neue englische Zeilen)
+    int hlen = snprintf(hdr, sizeof(hdr), "# %sStart time %s (%s) at time_s=%lld.%06lld, timestamps %s, %s\n"
                         "time_s;id;fmt;dlc;data\n",
-                        CT_SD_STRESS ? "SD-STRESSTEST " : CT_VERLUST_TEST ? "VERLUST-TEST " :
-                        CT_EVT_TEST ? "EVT-TEST " : "", uhr,
-                        q ? q : "kein NTP", (long long)(now_us / 1000000), (long long)(now_us % 1000000),
+                        CT_SD_STRESS ? "SD STRESS TEST " : CT_VERLUST_TEST ? "LOSS TEST " :
+                        CT_EVT_TEST ? "EVT TEST " : "", uhr,
+                        q ? q : "no NTP", (long long)(now_us / 1000000), (long long)(now_us % 1000000),
                         can_tracer_ts_desc(), can_cfg_profile(can_tracer_get_profile())->desc);
     if (hlen < 0) hlen = 0;
     if (hlen > (int)sizeof(hdr) - 1) hlen = sizeof(hdr) - 1;
@@ -524,10 +525,10 @@ static bool log_trailer(const char *grund)
     char t[220];
     int n;
     if (ovf == 0 && qd == 0 && ld == 0)
-        n = snprintf(t, sizeof(t), "# %s, %" PRIu64 " Zeilen seit REC-Start, VERLUSTE: keine\n", grund, ln);
+        n = snprintf(t, sizeof(t), "# %s, %" PRIu64 " lines since REC start, LOSSES: none\n", grund, ln);
     else
-        n = snprintf(t, sizeof(t), "# %s, %" PRIu64 " Zeilen seit REC-Start, VERLUSTE: CAN-FIFO-Ueberlaeufe %" PRIu32
-                     ", Warteschlange %" PRIu32 " Frames, SD-Puffer %" PRIu32 " Zeilen (seit REC-Start)\n",
+        n = snprintf(t, sizeof(t), "# %s, %" PRIu64 " lines since REC start, LOSSES: CAN FIFO overflows %" PRIu32
+                     ", queue %" PRIu32 " frames, SD buffer %" PRIu32 " lines (since REC start)\n",
                      grund, ln, ovf, qd, ld);
     if (n < 0) return true;
     if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
@@ -607,7 +608,7 @@ static void logger_task(void *arg)
             }
             if (s_lw.fd >= 0) {
                 if (ok) ok = sdw_write(&s_lw, s_lw.fill);             // Rest (Teilsektor am Dateiende ist ok)
-                if (ok) ok = log_trailer("Ende: REC gestoppt");
+                if (ok) ok = log_trailer("End: REC stopped");
                 ok = log_close() && ok;
             }
             if (!ok) s_log_wr_err++;
@@ -643,7 +644,7 @@ static void logger_task(void *arg)
                 char uhr_t[40];
                 const char *q_u = can_time_format(now_u, uhr_t, sizeof(uhr_t));
                 if (q_u && strcmp(q_u, "NTP") == 0) {
-                    snprintf(s_uhr_line, sizeof(s_uhr_line), "# Uhrzeit %s (NTP) bei time_s=%lld.%06lld\n", uhr_t,
+                    snprintf(s_uhr_line, sizeof(s_uhr_line), "# Time %s (NTP) at time_s=%lld.%06lld\n", uhr_t,
                              (long long)(now_u / 1000000), (long long)(now_u % 1000000));
                     __atomic_store_n(&s_uhr_ready, true, __ATOMIC_RELEASE);
                 }
@@ -671,7 +672,7 @@ static void logger_task(void *arg)
                         ok = sdw_write(&s_lw, cut);
                     }
                     // Rest im Puffer gehoert in die NAECHSTE Datei -> Abschlusszeile direkt dahinter ok
-                    if (ok) ok = log_trailer("Ende: Dateiwechsel, Fortsetzung in der naechsten CAN-Datei");
+                    if (ok) ok = log_trailer("End: file change, continued in the next CAN file");
                     if (ok) ok = log_close();
                     else if (s_lw.fd >= 0) { close(s_lw.fd); s_lw.fd = -1; }
                     if (ok) ok = log_open_next();

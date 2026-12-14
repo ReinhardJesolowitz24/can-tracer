@@ -44,7 +44,7 @@ idf_component_register(
 #   idf.py -B build_ohne build    -> ohne ROM-Cache-Patch (components/esp_rom/CMakeLists.txt)
 #   idf.py -B build_dbct build    -> DBC-Parser-Abnahme: vergleicht die von SD gelesene DBC1 mit einer
 #                                    einkompilierten Referenztabelle (CT_DBC_REF, nicht im Projekt) -> /api/ids dbct
-# Kontrolle nach dem Flashen: tools/fw_pruefen.ps1 (ELF-Hash) bzw. /api/ids fw.sdt / fw.vt.
+# Kontrolle nach dem Flashen: tools/check_fw.ps1 (ELF-Hash) bzw. /api/ids fw.sdt / fw.vt.
 get_filename_component(CT_BUILD_DIR_NAME "${CMAKE_BINARY_DIR}" NAME)
 if(CT_BUILD_DIR_NAME STREQUAL "build_sdt")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_SD_STRESS=1)

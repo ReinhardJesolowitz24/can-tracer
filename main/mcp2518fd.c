@@ -798,7 +798,7 @@ void can_tracer_get_diag(can_diag_t *d)
 
 const char *can_tracer_ts_desc(void)
 {
-    return CT_HW_TS ? "Hardware (MCP2518FD, Frame-Anfang)" : "Software (beim Auslesen)";
+    return CT_HW_TS ? "hardware (MCP2518FD, start of frame)" : "software (when read)";
 }
 
 can_profile_t can_tracer_get_profile(void) { return s_profile; }

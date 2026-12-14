@@ -1,0 +1,241 @@
+"""Loss check: is EVERY data loss in the recording marked, and is every marker correct?
+Prints NO CAN content (only times, counters, marker texts).
+
+Usage:  python check_losses.py F:\\CAN_0001.CSV [F:\\EVT_0001.CSV ...]
+
+Basis: the bus is periodic (~917 frames/s here). Losing N frames leaves a time gap of roughly N/rate.
+Natural spacing stays below ~14 ms (timestamp jitter), so a GAP is only counted above 20 ms (~18 frames).
+Smaller losses are only found by counting frames per second (shortfall in one second).
+
+Matching:
+  queue "N frames dropped directly before this line": gap directly before the line, N fits the gap
+  SD buffer "N lines dropped ..., time_s=A to B":      gap directly before the line, contains A..B, N fits
+  chip FIFO "gap within the next 28 lines":            gap within the following <= 29 lines
+  Every gap > 20 ms must be explained by a marker (otherwise UNDETECTED LOSS = worst case).
+  Every marker must have a gap (otherwise FALSE ALARM), except for very small N.
+  Closing line: line count and loss totals must match the markers (REC files only).
+Also: cycle of the loss test firmware (can_vt.h, 60 s: SD at 10 s, queue at 30 s, FIFO at 45 s) ->
+markers outside these phases are reported as "not injected" (real losses, not an error).
+
+Reads recordings with English comment lines (firmware from 14.12.2026) and with the older German ones.
+"""
+import re
+import sys
+import statistics
+import collections
+
+GAP = 0.020             # s
+FIFO_DEPTH = 28
+# English (from 14.12.2026) | German (before)
+RE_Q = re.compile(r'# (?:LOSS: (\d+) frames dropped directly before this line'
+                  r'|VERLUST: (\d+) Frames direkt vor dieser Zeile)')
+RE_SD = re.compile(r'# (?:LOSS: (\d+) lines dropped \(SD buffer full\), time_s=([\d.]+) to ([\d.]+)'
+                   r'|VERLUST: (\d+) Zeilen verworfen \(SD-Puffer voll\), time_s=([\d.]+) bis ([\d.]+))')
+RE_HW = re.compile(r'# (?:LOSS: CAN chip FIFO overflow|VERLUST: CAN-Chip-FIFO uebergelaufen)')
+RE_END = re.compile(r'# (?:End|Ende): .*?, (\d+) (?:lines since REC start, LOSSES|Zeilen seit REC-Start, VERLUSTE): (.*)$')
+RE_END_SUM = re.compile(r'(?:CAN FIFO overflows (\d+), queue (\d+) frames, SD buffer (\d+) lines'
+                        r'|CAN-FIFO-Ueberlaeufe (\d+), Warteschlange (\d+) Frames, SD-Puffer (\d+) Zeilen)')
+ABORTED = ('# ABORTED', '# ABGEBROCHEN')
+TIME = ('# Time ', '# Uhrzeit ')
+
+
+def groups(m):
+    """Values of the matching alternative (the other alternative's groups are None)."""
+    return [g for g in m.groups() if g is not None]
+
+
+def phase(t):
+    """Phase of the test cycle (can_vt.h): expected loss path at time t."""
+    s = t % 60
+    if 9.5 <= s <= 16:
+        return 'SD'
+    if 29.5 <= s <= 32:
+        return 'Q'
+    if 44.5 <= s <= 46.5:
+        return 'HW'
+    return None
+
+
+def check(path):
+    ts = []                         # time of each data line
+    marks = collections.defaultdict(list)   # data line index -> [(kind, N, A, B)]
+    unknown = []
+    time_added = 0
+    end = None
+    aborted = None
+    head = None
+    bad = 0
+    with open(path, 'r', encoding='utf-8', errors='replace') as f:
+        for line in f:
+            line = line.rstrip('\r\n')
+            if line.startswith('#'):
+                i = len(ts)
+                m = RE_Q.match(line)
+                if m:
+                    marks[i].append(('Q', int(groups(m)[0]), None, None)); continue
+                m = RE_SD.match(line)
+                if m:
+                    g = groups(m)
+                    marks[i].append(('SD', int(g[0]), float(g[1]), float(g[2]))); continue
+                if RE_HW.match(line):
+                    marks[i].append(('HW', None, None, None)); continue
+                if line.startswith(('# End:', '# Ende:')):
+                    end = line; continue
+                if line.startswith(ABORTED):
+                    aborted = line; continue
+                if line.startswith(TIME) and head is not None:
+                    time_added += 1; continue         # wall-clock time added later via NTP (not a loss)
+                if head is None:
+                    head = line; continue
+                unknown.append(line[:80]); continue
+            if not line[:1].isdigit():
+                continue                    # column header
+            p = line.split(';', 1)
+            try:
+                ts.append(float(p[0]))
+            except ValueError:
+                bad += 1
+
+    n = len(ts)
+    print(f"=== {path}")
+    # do NOT print the header (an EVT header contains signal names) - only the file type
+    kind = ('EVT' if head and head.startswith('# Event') else
+            'REC LOSS TEST' if head and ('LOSS TEST' in head or 'VERLUST-TEST' in head) else 'REC' if head else '?')
+    if head and ('EVT TEST Start' in head or 'EVT-TEST Start' in head):
+        kind = kind.replace('REC', 'REC EVT TEST', 1)
+    print(f"File type: {kind}" + (f", time added: {time_added}x" if time_added else ""))
+    if time_added > 1:
+        unknown.append(f"{time_added} time lines added (expected at most 1)")
+    if n < 100:
+        print("too few lines"); return False
+    dt = [ts[i] - ts[i - 1] for i in range(1, n)]          # dt[i-1] = spacing before line i
+    back = sum(1 for d in dt if d < 0)
+    per_s = collections.Counter(int(t) for t in ts)
+    full = [per_s[s] for s in range(int(ts[0]) + 1, int(ts[-1]))]
+    rate = statistics.median(full) if full else 917
+    print(f"Data lines {n}, broken {bad}, backwards {back}, length {ts[-1] - ts[0]:.0f} s, rate (median) {rate}/s")
+
+    gaps = {i: dt[i - 1] for i in range(1, n) if dt[i - 1] > GAP}   # index of the line AFTER the gap
+    explained = set()
+    errors = []
+    notes = []
+    count = collections.Counter()
+    total = collections.Counter()
+    not_injected = collections.Counter()
+
+    def fits(N, d):
+        expected = d * rate - 1                 # frames lost in a gap of length d (roughly)
+        return abs(N - expected) <= 12 + 0.06 * N, expected
+
+    for i in sorted(marks):
+        group = marks[i]
+        t_ref = ts[i] if i < n else ts[-1]
+        for k, N, A, B in group:
+            count[k] += 1
+            if N:
+                total[k] += N
+            if phase(t_ref) != k:
+                not_injected[k] += 1
+        # queue and SD markers at the same position together against the gap directly before
+        N_before = sum(N for k, N, A, B in group if k in ('Q', 'SD'))
+        if N_before:
+            if i == 0 or i >= n:
+                notes.append(f"marker at the file edge (line {i}), cannot be checked")
+            else:
+                d = dt[i - 1]
+                ok, exp = fits(N_before, d)
+                for k, N, A, B in group:
+                    if k == 'SD' and not (ts[i - 1] < A <= B < ts[i]):
+                        errors.append(f"SD marker t={t_ref:.3f}: range {A:.6f}..{B:.6f} is not inside the "
+                                      f"gap {ts[i - 1]:.6f}..{ts[i]:.6f}")
+                if i in gaps:
+                    explained.add(i)
+                    if not ok:
+                        errors.append(f"marker t={t_ref:.3f}: {N_before} frames marked, gap {d * 1000:.1f} ms "
+                                      f"(~{exp:.0f} frames expected)")
+                elif N_before >= 20:
+                    errors.append(f"FALSE ALARM t={t_ref:.3f}: {N_before} frames marked, but no gap "
+                                  f"(spacing {d * 1000:.1f} ms)")
+                else:
+                    notes.append(f"small loss t={t_ref:.3f}: {N_before} frames, spacing {d * 1000:.1f} ms")
+        if any(k == 'HW' for k, N, A, B in group):
+            # include the gap directly BEFORE the marker (j = i): with software timestamps the frames waiting
+            # in the FIFO only get their time when read -> gap before the block, block compressed.
+            cand = [j for j in range(max(i, 1), min(i + FIFO_DEPTH + 2, n)) if j in gaps]
+            # follow-up marker of the same overflow (RXOVIF set again while the FIFO was still full)
+            follow = any(any(a == 'HW' for a, *_ in marks[k]) for k in range(max(0, i - FIFO_DEPTH - 1), i))
+            if cand:
+                explained.update(cand[:1])
+            elif follow:
+                notes.append(f"FIFO follow-up marker t={t_ref:.3f} (same overflow, FIFO was still full)")
+            else:
+                notes.append(f"FIFO marker t={t_ref:.3f}: no gap > {GAP * 1000:.0f} ms in the "
+                             f"following {FIFO_DEPTH + 1} lines (loss possibly small)")
+
+    unexplained = sorted(set(gaps) - explained)
+    for i in unexplained:
+        errors.append(f"UNDETECTED LOSS: gap {gaps[i] * 1000:.1f} ms at t={ts[i]:.3f} without marker")
+
+    # frames per second: shortfall without a marker nearby / outside explained gaps
+    mark_t = [ts[min(i, n - 1)] for i in marks]
+    covered = set()
+    for i in explained:
+        covered.update(range(int(ts[i - 1]), int(ts[i]) + 1))
+    for s in range(int(ts[0]) + 1, int(ts[-1])):
+        if s in covered:
+            continue
+        if per_s[s] < rate - 6 and not any(s - 1 <= t <= s + 2 for t in mark_t):
+            errors.append(f"second {s}: only {per_s[s]} frames (median {rate}) without marker")
+
+    print(f"Gaps > {GAP * 1000:.0f} ms: {len(gaps)}, explained {len(gaps) - len(unexplained)}")
+    print(f"Markers: SD buffer {count['SD']} ({total['SD']} lines), queue {count['Q']} "
+          f"({total['Q']} frames), chip FIFO {count['HW']}")
+    if sum(not_injected.values()):
+        print(f"  outside the test phases (real, not injected losses): {dict(not_injected)}")
+
+    if end:
+        m = RE_END.match(end)
+        if not m:
+            errors.append(f"closing line not readable: {end[:100]!r}")
+        else:
+            print(f"Closing line: {m.group(1)} lines, LOSSES: {m.group(2)}")
+            if int(m.group(1)) != n:
+                notes.append(f"line count closing line {m.group(1)} != file {n} (normal with several files "
+                             f"per REC: the closing line counts since REC start)")
+            s2 = RE_END_SUM.search(m.group(2))
+            if s2:
+                ovf, q, sd = map(int, groups(s2))
+                if (ovf, q, sd) != (count['HW'], total['Q'], total['SD']):
+                    notes.append(f"totals closing line (FIFO {ovf}, queue {q}, SD {sd}) != markers in this file "
+                                 f"(FIFO {count['HW']}, queue {total['Q']}, SD {total['SD']}) - normal with "
+                                 f"several files per REC")
+                else:
+                    print("Closing totals = sum of markers: OK")
+            elif count:
+                errors.append("closing line reports no losses, but the file has markers")
+    elif aborted:
+        notes.append(f"EVT aborted: {aborted[:80]}")
+    else:
+        notes.append("no closing line (EVT file, or recording not stopped cleanly)")
+    for u in unknown[:5]:
+        notes.append(f"unknown comment: {u}")
+    if bad or back:
+        errors.append(f"{bad} broken lines, {back} times backwards")
+
+    for h in notes[:15]:
+        print("  Note:", h)
+    for e in errors[:30]:
+        print("  ERROR:", e)
+    if len(errors) > 30:
+        print(f"  ... {len(errors) - 30} more errors")
+    verdict = "PASSED (every loss marked, every marker confirmed)" if not errors else "FAILED"
+    print("VERDICT:", verdict)
+    return not errors
+
+
+if __name__ == '__main__':
+    if len(sys.argv) < 2:
+        print(__doc__)
+        sys.exit(2)
+    ok = all([check(p) for p in sys.argv[1:]])
+    sys.exit(0 if ok else 1)

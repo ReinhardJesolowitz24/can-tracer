@@ -220,7 +220,7 @@ static void finish(bool ok, const char *why)
     bool wok = s_w.fd >= 0;
     if (wok && !ok) {
         char t[96];
-        int n = snprintf(t, sizeof(t), "# ABGEBROCHEN: %s\n", why);
+        int n = snprintf(t, sizeof(t), "# ABORTED: %s\n", why);
         if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
         if (n > 0) wok = sdw_put(&s_w, t, (size_t)n);
     }
@@ -263,10 +263,10 @@ static bool open_file(void)
     const char *q = can_time_format(s_trig_ts, uhr, sizeof(uhr));
     static char hdr[640];                            // static: logger_task-Stack schonen (nur diese Task)
     int n = snprintf(hdr, sizeof(hdr),
-                     "# Event %s%s.%s > %g %s (scharf unter %g %s): Trigger t=%.6f s, Wert %s, Fenster -%d s/+%d s"
-                     ", Uhrzeit %s (%s), Zeitstempel %s, %s\n",
-                     s_trig_auto ? "[EVT-TEST automatisch] " : "", s_msg->name, s_sig->name, s_above, s_sig->unit, s_below, s_sig->unit,
-                     s_trig_ts / 1e6, val, s_pre_s, s_post_s, uhr, q ? q : "kein NTP", can_tracer_ts_desc(), s_prof_desc);
+                     "# Event %s%s.%s > %g %s (armed below %g %s): trigger t=%.6f s, value %s, window -%d s/+%d s"
+                     ", time %s (%s), timestamps %s, %s\n",
+                     s_trig_auto ? "[EVT TEST auto] " : "", s_msg->name, s_sig->name, s_above, s_sig->unit, s_below, s_sig->unit,
+                     s_trig_ts / 1e6, val, s_pre_s, s_post_s, uhr, q ? q : "no NTP", can_tracer_ts_desc(), s_prof_desc);
     if (n < 0) n = 0;
     if (n > (int)sizeof(hdr) - 2) { n = sizeof(hdr) - 2; hdr[n++] = '\n'; }   // (gekuerzt, Zeile bleibt ganz)
     static const char kopf[] = "time_s;id;fmt;dlc;data\n";
@@ -316,9 +316,9 @@ void can_evt_service(void)
     for (int n = 0; n < WRITE_CHUNK; n++) {
         uint32_t head = head_get();
         if (s_cur == head) break;            // eingeholt -> auf neue Frames warten
-        if ((uint32_t)(head - s_cur) >= RING_N - RING_GUARD) { finish(false, "Ringpuffer-Ueberlauf (SD zu langsam?)"); return; }
+        if ((uint32_t)(head - s_cur) >= RING_N - RING_GUARD) { finish(false, "ring buffer overflow (SD too slow?)"); return; }
         can_trace_t e = s_ring[s_cur & RING_MASK];
-        if ((uint32_t)(head_get() - s_cur) >= RING_N - RING_GUARD) { finish(false, "Ringpuffer-Ueberlauf (SD zu langsam?)"); return; }
+        if ((uint32_t)(head_get() - s_cur) >= RING_N - RING_GUARD) { finish(false, "ring buffer overflow (SD too slow?)"); return; }
         if (e.ts_us > s_end_ts) { finish(true, NULL); return; }
 
         // gleiches Zeilenformat wie CAN_dddd.CSV: gemeinsame Funktion (can_sdw.c)

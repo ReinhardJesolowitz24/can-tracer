@@ -20,7 +20,7 @@ Priorities of the design: a complete trace first, display frame rate second.
 
 | | |
 |---|---|
-| Classic CAN 500 kbit/s, ~920 frames/s | long runs of 2 h and 7.6 h without frame loss, 1 GiB file change, 20+ event files checked against the main recording |
+| Classic CAN 500 kbit/s, ~920 frames/s | long runs of 2 h, 6.1 h and 7.6 h without frame loss, 1 GiB file change, 20+ event files checked against the main recording |
 | CAN FD | configuration and bit timing implemented, no load test yet |
 | Channels | the HAT has two channels; **one channel is active at a time** (selected on the display) |
 | User interface | display and web page in English; serial log and code comments are in German |
@@ -227,7 +227,7 @@ directory of the card and adapt them.
 | general | start_channel | 0 = CAN_0, 1 = CAN_1 | 0 |
 | wifi | ssid, password | Wi-Fi credentials (**plain text on the card**) | – (Wi-Fi button disabled) |
 | wifi | ntp_server | NTP server (IP or name) | gateway from DHCP |
-| wifi | timezone | POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3` | `MEZ-1MESZ,M3.5.0,M10.5.0/3` |
+| wifi | timezone | POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3` | `CET-1CEST,M3.5.0,M10.5.0/3` |
 
 ### DBC1.CFG / DBC2.CFG
 
@@ -285,8 +285,19 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
 - `id`: hex, 3 digits for 11 bit; 8 digits with prefix `x` for 29 bit.
 - `fmt`: `STD` (Classic CAN) or `FD`.
 - Lines starting with `#` are comments: file header with profile, bus parameters, DBC file name and CRC32,
-  wall-clock time (if NTP is available), loss markers and the closing line of a recording.
-  These comment lines are currently in German.
+  wall-clock time (if NTP is available), loss markers and the closing line of a recording:
+
+```
+# Start time 2026-12-14 10:00:00.000 CET (NTP) at time_s=12.709730, timestamps hardware (MCP2518FD, start of frame), Profile ...
+# Time 2026-12-14 10:00:02.634 CET (NTP) at time_s=15.343563            (only if NTP arrived after the start)
+# LOSS: 40 frames dropped directly before this line (receive queue full)
+# LOSS: 60 lines dropped (SD buffer full), time_s=71.000000 to 71.064340
+# LOSS: CAN chip FIFO overflow (>=1 frame), gap within the next 28 lines (FIFO depth)
+# End: REC stopped, 20134415 lines since REC start, LOSSES: none
+```
+
+  No `# LOSS:` line and `LOSSES: none` in the closing line means the recording is complete.
+  Firmware before 14.12.2026 wrote these lines in German; the check tools read both.
 
 ## Wi-Fi and web page
 
@@ -322,10 +333,18 @@ firmware; `build_sdt`, `build_vt`, `build_evt`, `build_swts`, `build_dbct` are t
 
 ### Check tools
 
-`tools/` contains Python scripts that check a recording without printing CAN content:
-completeness and gaps (`trace_pruefen.py`), loss markers (`verlust_pruefen.py`) and physical
-plausibility of the timestamps (`zeitstempel_pruefen.py`), plus `fw_pruefen.ps1` for the status of a
-running tracer over Wi-Fi. Their output is in German.
+`tools/` contains scripts that check a recording without printing CAN content (Python 3, standard
+library only). Each ends with a `VERDICT:` line and returns exit code 0 only if the check passed.
+
+| Script | Checks | Verdict |
+|---|---|---|
+| `check_trace.py F:\CAN_0004.CSV` | completeness: lines, broken lines, rate, gaps, loss markers, closing line | `COMPLETE` / `LOSSES` / `UNVERIFIED` |
+| `check_losses.py F:\CAN_0004.CSV [F:\EVT_0001.CSV ...]` | every gap > 20 ms has a loss marker and every marker has a matching gap (assumes a periodic bus) | `PASSED` / `FAILED` |
+| `check_timestamps.py F:\CAN_0004.CSV [--bitrate 500000]` | no two frames closer than the previous frame lasts, no time going backwards | `PHYSICALLY PLAUSIBLE` / `TIMESTAMP ERRORS` |
+| `check_fw.ps1 -Ip <address>` | which build directory matches the firmware running on the tracer (over Wi-Fi) | – |
+
+The tools read recordings with English comment lines and with the German ones of firmware before
+14.12.2026.
 
 ## Third-party components
 

@@ -378,15 +378,15 @@ static void load_profile(int idx)
     if (!p->bus_ok) p->act_ok = false;
 
     // Beschreibung fuer Dateikoepfe (einmal hier: logger_task braucht kein Gleitkomma-printf)
-    int n = snprintf(p->desc, sizeof(p->desc), "Profil %s (%s%s), %s %" PRIu32 " kbit/s SP %.1f %%",
-                     p->name, p->file, !p->file_found ? " fehlt" : !p->bus_ok ? " fehlerhaft" : "",
+    int n = snprintf(p->desc, sizeof(p->desc), "Profile %s (%s%s), %s %" PRIu32 " kbit/s SP %.1f %%",
+                     p->name, p->file, !p->file_found ? " missing" : !p->bus_ok ? " faulty" : "",
                      p->fd ? "FD" : "classic", p->bitrate / 1000, sp_real);
     if (p->fd && n > 0 && n < (int)sizeof(p->desc))
         n += snprintf(p->desc + n, sizeof(p->desc) - n, " / %" PRIu32 " kbit/s SP %.1f %%%s",
                       p->data_bitrate / 1000, dsp_real, p->iso_fd ? "" : " non-ISO");
     if (n > 0 && n < (int)sizeof(p->desc)) {
         if (p->dbc.msgs) snprintf(p->desc + n, sizeof(p->desc) - n, ", DBC %s CRC32 %08" PRIX32, p->dbc_file, p->dbc.crc32);
-        else             snprintf(p->desc + n, sizeof(p->desc) - n, ", ohne DBC");
+        else             snprintf(p->desc + n, sizeof(p->desc) - n, ", no DBC");
     }
     ESP_LOGI(TAG, "%s | NBTCFG 0x%08" PRIX32 " DBTCFG 0x%08" PRIX32 " | EVT %s, Aktiv %s", p->desc,
              p->nbtcfg, p->dbtcfg, p->evt_ok ? "ja" : "nein", p->act_ok ? "ja" : "nein");
@@ -443,7 +443,7 @@ const char *can_cfg_dbct_result(void) { return NULL; }
 void can_cfg_load(void)
 {
     memset(&s_gen, 0, sizeof(s_gen));
-    strlcpy(s_gen.timezone, "MEZ-1MESZ,M3.5.0,M10.5.0/3", sizeof(s_gen.timezone));
+    strlcpy(s_gen.timezone, "CET-1CEST,M3.5.0,M10.5.0/3", sizeof(s_gen.timezone));
     esp_err_t e = bsp_sdcard_mount();
     s_gen.sd_ok = (e == ESP_OK || e == ESP_ERR_INVALID_STATE);
     if (!s_gen.sd_ok) msg("SD card not readable - defaults");

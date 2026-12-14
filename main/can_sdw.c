@@ -106,11 +106,11 @@ int can_fmt_lost(char *buf, size_t size, uint32_t lost_q, bool lost_hw)
 {
     int M = 0;
     if (lost_q && M < (int)size)
-        M += snprintf(buf + M, size - M, "# VERLUST: %" PRIu32 " Frames direkt vor dieser Zeile "
-                      "verworfen (Empfangs-Warteschlange voll)\n", lost_q);
+        M += snprintf(buf + M, size - M, "# LOSS: %" PRIu32 " frames dropped directly before this line "
+                      "(receive queue full)\n", lost_q);
     if (lost_hw && M < (int)size)
-        M += snprintf(buf + M, size - M, "# VERLUST: CAN-Chip-FIFO uebergelaufen (>=1 Frame), "
-                      "Luecke innerhalb der naechsten 28 Zeilen (FIFO-Tiefe)\n");
+        M += snprintf(buf + M, size - M, "# LOSS: CAN chip FIFO overflow (>=1 frame), "
+                      "gap within the next 28 lines (FIFO depth)\n");
     if (M > (int)size - 1) M = (int)size - 1;              // (nicht erreichbar, max. ~170 Zeichen)
     return M;
 }

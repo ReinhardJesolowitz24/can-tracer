@@ -138,7 +138,7 @@ void can_tracer_set_active(bool on)
 bool can_tracer_get_active(void) { return false; }
 void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail) { *ok = 0; *fail = 0; }
 void can_tracer_get_diag(can_diag_t *d) { memset(d, 0, sizeof(*d)); d->ch_ok = true; }
-const char *can_tracer_ts_desc(void) { return "Software (TWAI, beim Auslesen)"; }
+const char *can_tracer_ts_desc(void) { return "software (TWAI, when read)"; }
 
 // Kanalumschaltung nur im MCP2518FD-Backend (TWAI hat genau einen Kanal)
 void can_tracer_set_channel(int ch) { (void)ch; }

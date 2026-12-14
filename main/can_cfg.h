@@ -19,7 +19,7 @@ typedef struct {
     bool     fd, iso_fd;
     uint32_t bitrate, data_bitrate;
     uint32_t nbtcfg, dbtcfg;       // MCP2518FD-Register (40 MHz SYSCLK)
-    char     desc[160];            // fuer Dateikoepfe: "Profil X (DBC1.CFG), classic 500 kbit/s SP 75.0 %, DBC ..."
+    char     desc[160];            // fuer Dateikoepfe: "Profile X (DBC1.CFG), classic 500 kbit/s SP 75.0 %, DBC ..."
     // DBC
     char     dbc_file[13];
     dbc_table_t dbc;               // dbc.msgs == NULL -> nur Hex-Anzeige

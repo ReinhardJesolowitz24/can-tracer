@@ -47,8 +47,8 @@ static int64_t now_epoch_us(void)
 
 void can_time_init(void)
 {
-    // MEZ = UTC+1, MESZ = UTC+2 (letzter Sonntag Maerz 2:00 bis letzter Sonntag Oktober 3:00)
-    setenv("TZ", "MEZ-1MESZ,M3.5.0,M10.5.0/3", 1);
+    // CET = UTC+1, CEST = UTC+2 (letzter Sonntag Maerz 2:00 bis letzter Sonntag Oktober 3:00) = MEZ/MESZ
+    setenv("TZ", "CET-1CEST,M3.5.0,M10.5.0/3", 1);
     tzset();
     s_boot_esp_us   = esp_timer_get_time();
     s_boot_epoch_us = now_epoch_us();
@@ -146,7 +146,7 @@ const char *can_time_format(int64_t esp_us, char *buf, size_t n)
     int64_t now_us  = (int64_t)now.tv_sec * 1000000 + now.tv_usec;
     int64_t when_us = now_us - (esp_timer_get_time() - esp_us);   // Uhrzeit zum gewuenschten Zeitpunkt
     if (when_us / 1000000 < PLAUSIBLE_EPOCH) {
-        snprintf(buf, n, "unbekannt");
+        snprintf(buf, n, "unknown");
         return NULL;
     }
     time_t t = (time_t)(when_us / 1000000);
@@ -154,6 +154,9 @@ const char *can_time_format(int64_t esp_us, char *buf, size_t n)
     localtime_r(&t, &tmv);
     char d[32];
     strftime(d, sizeof(d), "%Y-%m-%d %H:%M:%S", &tmv);
-    snprintf(buf, n, "%s.%03d %s", d, (int)((when_us / 1000) % 1000), tmv.tm_isdst > 0 ? "MESZ" : "MEZ");
+    // 14.12.2026: Kuerzel aus der eingestellten Zeitzone (TZ-String, z. B. CET/CEST) statt fest MEZ/MESZ
+    char z[12];
+    if (strftime(z, sizeof(z), "%Z", &tmv) == 0) strlcpy(z, "?", sizeof(z));
+    snprintf(buf, n, "%s.%03d %s", d, (int)((when_us / 1000) % 1000), z);
     return s_syncs ? "NTP" : "RTC";
 }
