@@ -132,6 +132,11 @@ static uint32_t            s_fifocon1;      // gecachter FIFO1-Config-Wert
 static volatile uint64_t   s_rx_count = 0;
 static portMUX_TYPE        s_cnt_mux  = portMUX_INITIALIZER_UNLOCKED;
 static volatile uint32_t   s_isr_hits = 0;  // Diagnose: kommt INT ueberhaupt an?
+// 15.12.2026 (Bus-Flut): Lese-Schleife in Scheiben, Diagnose der Auslastung
+#define RX_SLICE_US 5000                    // max. am Stueck in der Lese-Schleife, danach Anforderungen pruefen und sofort weiter
+static bool                s_rx_more    = false;  // nur rx_task: Schleife wegen RX_SLICE_US verlassen, FIFO nicht leer
+static volatile uint32_t   s_rx_busy_us = 0;      // laufende Summe Lesezeit (nur rx_task schreibt; diag bildet Differenz, Ueberlauf egal)
+static volatile uint32_t   s_rx_skipped = 0;      // laufende Summe: Frames, die wegen voller Queue nur freigegeben wurden
 static volatile uint32_t   s_diag_trec = 0; // letzter C1TREC-Wert aus diag_task (fuer WLAN-Diagnose)
 
 // Kanal (nur rx_task schaltet um)
@@ -597,8 +602,9 @@ static void IRAM_ATTR int_isr(void *arg)
 static void rx_task(void *arg)
 {
     for (;;) {
-        // INT-getrieben; kurzer Timeout als Sicherheitsnetz (26er-FIFO reicht dann auch ohne INT)
-        xSemaphoreTake(s_int_sem, pdMS_TO_TICKS(RX_POLL_MS));
+        // INT-getrieben; kurzer Timeout als Sicherheitsnetz (26er-FIFO reicht dann auch ohne INT).
+        // Nach Abbruch durch RX_SLICE_US (FIFO nicht leer) nicht warten, nur Anforderungen abarbeiten.
+        xSemaphoreTake(s_int_sem, s_rx_more ? 0 : pdMS_TO_TICKS(RX_POLL_MS));
 
         int req = s_req_profile;                             // Profilwechsel angefordert?
         if (req >= 0) {
@@ -633,18 +639,46 @@ static void rx_task(void *arg)
         }
 #endif
 
+        // 15.12.2026 (Lasttest Bus-Flut): Die Schleife laeuft hoechstens RX_SLICE_US am Stueck, dann geht es
+        // oben weiter (Anforderungen Aktiv/Kanal/Profil, ts_sync) - vorher hing sie bei Dauerflut fest.
+        // s_rx_more = FIFO war beim Abbruch noch nicht leer -> oben NICHT auf INT warten.
+        int64_t slice_t0 = esp_timer_get_time();
+        s_rx_more = false;
         for (;;) {
-            uint32_t sta = reg_read32(REG_C1FIFOSTA1);
+            // FIFOSTA1 + FIFOUA1 liegen hintereinander (0x060/0x064) -> EIN Transfer statt zwei
+            uint8_t su[8];
+            reg_read_buf(REG_C1FIFOSTA1, su, sizeof(su));
+            uint32_t sta = su[0] | (su[1] << 8) | (su[2] << 16) | ((uint32_t)su[3] << 24);
             if (sta & (1u << 3)) {                           // RXOVIF: Chip-FIFO war voll
                 g_can_hw_ovf++;
                 s_mark_hw = true;                            // naechster gelesener Frame traegt die Markierung
                 reg_write32(REG_C1FIFOSTA1, 0);              // RXOVIF loeschen (Rest read-only)
             }
             if (!(sta & 0x1)) break;                         // TFNRFNIF=0: FIFO leer
+            uint16_t ua = su[4] | (su[5] << 8);
 
-            uint16_t ua = reg_read32(REG_C1FIFOUA1) & 0xFFFF;
+            // 15.12.2026: Queue voll -> Frame gar nicht erst lesen, nur zaehlen und freigeben. Vorher wurde
+            // jeder verworfene Frame komplett ueber SPI gelesen; bei ~5100 Frames/s war mcp_rx dadurch
+            // dauerbeschaeftigt und can_ingest (gleicher Kern, niedrigere Prioritaet) bekam fast keine
+            // Rechenzeit -> statt ~3600/s kamen nur ~180 Frames/s in die Datei (Einbruch statt Saettigung).
+            // Der Verlust bleibt exakt gezaehlt und wird am naechsten durchgekommenen Frame vermerkt.
+            if (uxQueueSpacesAvailable(g_can_rx_q) == 0) {
+                g_can_drops++;
+                if (s_lost_q < 0xFFFF) s_lost_q++;
+                s_rx_skipped++;
+                taskENTER_CRITICAL(&s_cnt_mux);
+                s_rx_count++;
+                taskEXIT_CRITICAL(&s_cnt_mux);
+                reg_write32(REG_C1FIFOCON1, s_fifocon1 | (1u << 8));  // UINC: FIFO weiterschieben
+                if (esp_timer_get_time() - slice_t0 >= RX_SLICE_US) { s_rx_more = true; break; }
+                continue;
+            }
+
+            // 15.12.2026: Nur so viel lesen, wie der Frame hat. Erst Header + 8 Byte (Classic komplett,
+            // 20 Byte in EINEM Transfer statt immer 76 Byte in zwei), Rest nur bei FD-Frames > 8 Byte.
+            // RAM-Zugriffe bleiben 4-Byte-ausgerichtet (ua, RX_HDR und die Laengen sind Vielfache von 4).
             uint8_t obj[RX_HDR + 64];                        // Header (8 bzw. 12 mit Zeitstempel) + max 64 Daten
-            reg_read_buf(RAM_START + ua, obj, sizeof(obj));
+            reg_read_buf(RAM_START + ua, obj, RX_HDR + 8);
 
             uint32_t r0 = obj[0] | (obj[1] << 8) | (obj[2] << 16) | ((uint32_t)obj[3] << 24);
             uint32_t r1 = obj[4] | (obj[5] << 8) | (obj[6] << 16) | ((uint32_t)obj[7] << 24);
@@ -655,6 +689,10 @@ static void rx_task(void *arg)
             e.fd  = (r1 >> 7) & 1;                           // FDF
             e.len = dlc2len(r1 & 0x0F);
             if (e.len > 64) e.len = 64;
+            if (e.len > 8) {
+                size_t rest = ((e.len + 3u) & ~3u) - 8;      // auf 4 Byte aufgerundet, max 56 -> ein Transfer
+                reg_read_buf(RAM_START + ua + RX_HDR + 8, obj + RX_HDR + 8, rest);
+            }
             if (ide) {
                 uint32_t sid = r0 & 0x7FF;
                 uint32_t eid = (r0 >> 11) & 0x3FFFF;
@@ -686,7 +724,9 @@ static void rx_task(void *arg)
             taskEXIT_CRITICAL(&s_cnt_mux);
 
             reg_write32(REG_C1FIFOCON1, s_fifocon1 | (1u << 8));  // UINC: FIFO weiterschieben
+            if (esp_timer_get_time() - slice_t0 >= RX_SLICE_US) { s_rx_more = true; break; }
         }
+        s_rx_busy_us += (uint32_t)(esp_timer_get_time() - slice_t0);   // Diagnose: Lesezeit je Sekunde
     }
 }
 
@@ -701,13 +741,17 @@ static void diag_task(void *arg)
         taskEXIT_CRITICAL(&s_cnt_mux);
         uint32_t trec = reg_read32(REG_C1TREC);
         s_diag_trec = trec;                       // fuer can_tracer_get_diag (WLAN)
+        // 15.12.2026: rx_busy = Anteil der Sekunde in der Lese-Schleife (Kern 1), skip = Frames/s, die wegen
+        // voller Queue ungelesen freigegeben wurden (zaehlen auch in drops)
+        static uint32_t last_busy = 0, last_skip = 0;
+        uint32_t busy = s_rx_busy_us, skip = s_rx_skipped;
         ESP_LOGI(TAG, "CAN_%d%s rx=%" PRIu64 " (+%" PRIu64 "/s) drops=%" PRIu32 " hw_ovf=%" PRIu32
                       " isr=%" PRIu32 " INT=%d REC=%" PRIu32 " TEC=%" PRIu32 " flags=0x%02" PRIx32
-                      " %s nm_ok=%" PRIu32 " nm_fail=%" PRIu32,
+                      " %s nm_ok=%" PRIu32 " nm_fail=%" PRIu32 " rx_busy=%" PRIu32 "%% skip=+%" PRIu32 "/s",
                  s_ch, s_ch_ok ? "" : "(INIT-FEHLER)", rx, rx - last_rx, g_can_drops, g_can_hw_ovf, s_isr_hits,
                  gpio_get_level(s_pins[s_ch].irq), trec & 0xFF, (trec >> 8) & 0xFF, (trec >> 16) & 0xFF,
-                 s_active ? "AKTIV" : "listen", s_nm_ok, s_nm_fail);
-        last_rx = rx;
+                 s_active ? "AKTIV" : "listen", s_nm_ok, s_nm_fail, (busy - last_busy) / 10000u, skip - last_skip);
+        last_rx = rx; last_busy = busy; last_skip = skip;
 
         // 08.12.2026: Speicher-Telemetrie alle 10 s (Absturz esp_hosted bei erschoepftem internem
         // DMA-RAM waehrend WLAN-Download). dma=frei/Minimum seit Start, blk=groesster freier Block,

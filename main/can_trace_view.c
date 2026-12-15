@@ -31,6 +31,7 @@
 
 #define MAX_IDS  128       // so viele unterschiedliche CAN-IDs zeigen wir
 #define CHG_HOLD 10        // "Nachgluehen" geaenderter Bytes in Render-Ticks (10 = ~1 s)
+#define INGEST_SLICE_US 100000   // can_ingest gibt nach 100 ms Dauerarbeit 1 Tick ab (Leerlauf-Task Kern 1)
 
 typedef struct {
     uint32_t id; bool ext; bool fd;
@@ -353,8 +354,18 @@ bool can_log_active_name(char *buf, size_t n)
 static void ingest_task(void *arg)
 {
     can_trace_t e;
+    // 15.12.2026 (Bus-Flut): Unter Dauerlast wird die Queue nie leer -> dieser Task (Prio 6, Kern 1) liefe
+    // ohne Pause, der Leerlauf-Task von Kern 1 kaeme nie dran (Task-Watchdog meldet nach 5 s). Darum nach
+    // INGEST_SLICE_US ununterbrochener Arbeit 1 Tick abgeben; die Queue (256) puffert das (~5 Frames/ms).
+    int64_t busy_t0 = 0;                          // 0 = Queue war zuletzt leer
     for (;;) {
-        if (xQueueReceive(g_can_rx_q, &e, portMAX_DELAY) != pdTRUE) continue;
+        if (xQueueReceive(g_can_rx_q, &e, 0) != pdTRUE) {
+            busy_t0 = 0;                          // leer -> normal blockierend warten
+            if (xQueueReceive(g_can_rx_q, &e, portMAX_DELAY) != pdTRUE) continue;
+        }
+        int64_t now = esp_timer_get_time();
+        if (busy_t0 == 0) busy_t0 = now;
+        else if (now - busy_t0 >= INGEST_SLICE_US) { vTaskDelay(1); busy_t0 = esp_timer_get_time(); }
 #if CT_VERLUST_TEST
         {   // Fehlereinspeisung (can_vt.h): Queue nicht abholen -> laeuft voll, rx_task verwirft
             static int64_t vt_done = -1;
