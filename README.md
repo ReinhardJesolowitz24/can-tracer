@@ -390,7 +390,8 @@ python -m esptool --chip esp32p4 -p COMx write_flash 0x0 can_tracer_v0.1.0_esp32
 
 ## Building and flashing
 
-Requires **ESP-IDF 5.5.4**.
+Requires **ESP-IDF 5.5.4**. The ROM cache write-back fix from ESP-IDF 5.5.5 is already included
+(`components/esp_rom`). Newer IDF versions are untested.
 
 ```
 idf.py set-target esp32p4
