@@ -14,6 +14,10 @@ Matching:
   Every gap > 20 ms must be explained by a marker (otherwise UNDETECTED LOSS = worst case).
   Every marker must have a gap (otherwise FALSE ALARM), except for very small N.
   Closing line: line count and loss totals must match the markers (REC files only).
+  Active mode switch "# MODE: ..." (firmware from 15.12.2026): a gap directly before it is explained by the
+  switch (the controller is re-initialised for a few ms; a single ECU without ACK repeats its frame or goes
+  silent until the tracer ACKs again). It is listed separately, not counted as a loss. The seconds around a
+  switch are left out of the frames-per-second count (the ECU timing shifts across the second boundary).
 Also: cycle of the loss test firmware (can_vt.h, 60 s: SD at 10 s, queue at 30 s, FIFO at 45 s) ->
 markers outside these phases are reported as "not injected" (real losses, not an error).
 
@@ -36,6 +40,7 @@ RE_END = re.compile(r'# (?:End|Ende): .*?, (\d+) (?:lines since REC start, LOSSE
 RE_END_SUM = re.compile(r'(?:CAN FIFO overflows (\d+), queue (\d+) frames, SD buffer (\d+) lines'
                         r'|CAN-FIFO-Ueberlaeufe (\d+), Warteschlange (\d+) Frames, SD-Puffer (\d+) Zeilen)')
 ABORTED = ('# ABORTED', '# ABGEBROCHEN')
+MODE = '# MODE:'
 TIME = ('# Time ', '# Uhrzeit ')
 
 
@@ -60,6 +65,7 @@ def check(path):
     ts = []                         # time of each data line
     marks = collections.defaultdict(list)   # data line index -> [(kind, N, A, B)]
     unknown = []
+    modes = set()                   # data line index directly after a "# MODE:" line
     time_added = 0
     end = None
     aborted = None
@@ -79,6 +85,10 @@ def check(path):
                     marks[i].append(('SD', int(g[0]), float(g[1]), float(g[2]))); continue
                 if RE_HW.match(line):
                     marks[i].append(('HW', None, None, None)); continue
+                if line.startswith(MODE):
+                    modes.add(i); continue
+                if line.startswith('# FLOOD TEST:'):
+                    continue                # measurement line of the flood test firmware (check_trace.py)
                 if line.startswith(('# End:', '# Ende:')):
                     end = line; continue
                 if line.startswith(ABORTED):
@@ -119,6 +129,7 @@ def check(path):
     explained = set()
     errors = []
     notes = []
+    small = []                      # small losses without a visible gap (a flood can produce thousands)
     count = collections.Counter()
     total = collections.Counter()
     not_injected = collections.Counter()
@@ -150,14 +161,19 @@ def check(path):
                                       f"gap {ts[i - 1]:.6f}..{ts[i]:.6f}")
                 if i in gaps:
                     explained.add(i)
-                    if not ok:
+                    if not ok and i in modes and N_before < exp:
+                        # the gap contains an active mode switch: the sender may have been silent there
+                        # (e.g. gave up repeating without ACK), so the gap length is no measure of the loss
+                        notes.append(f"marker t={t_ref:.3f} at an active mode switch: {N_before} frames marked, "
+                                     f"gap {d * 1000:.1f} ms (bus may have been quiet, not comparable)")
+                    elif not ok:
                         errors.append(f"marker t={t_ref:.3f}: {N_before} frames marked, gap {d * 1000:.1f} ms "
                                       f"(~{exp:.0f} frames expected)")
                 elif N_before >= 20:
                     errors.append(f"FALSE ALARM t={t_ref:.3f}: {N_before} frames marked, but no gap "
                                   f"(spacing {d * 1000:.1f} ms)")
                 else:
-                    notes.append(f"small loss t={t_ref:.3f}: {N_before} frames, spacing {d * 1000:.1f} ms")
+                    small.append(f"small loss t={t_ref:.3f}: {N_before} frames, spacing {d * 1000:.1f} ms")
         if any(k == 'HW' for k, N, A, B in group):
             # include the gap directly BEFORE the marker (j = i): with software timestamps the frames waiting
             # in the FIFO only get their time when read -> gap before the block, block compressed.
@@ -172,6 +188,8 @@ def check(path):
                 notes.append(f"FIFO marker t={t_ref:.3f}: no gap > {GAP * 1000:.0f} ms in the "
                              f"following {FIFO_DEPTH + 1} lines (loss possibly small)")
 
+    mode_gaps = sorted(i for i in modes if i in gaps and i not in explained)
+    explained.update(mode_gaps)
     unexplained = sorted(set(gaps) - explained)
     for i in unexplained:
         errors.append(f"UNDETECTED LOSS: gap {gaps[i] * 1000:.1f} ms at t={ts[i]:.3f} without marker")
@@ -181,16 +199,23 @@ def check(path):
     covered = set()
     for i in explained:
         covered.update(range(int(ts[i - 1]), int(ts[i]) + 1))
+    # around an active mode switch the ECU timing shifts (frames move across the second boundary)
+    for i in modes:
+        if 0 < i < n:
+            covered.update(range(int(ts[i - 1]), int(ts[i]) + 1))
     for s in range(int(ts[0]) + 1, int(ts[-1])):
         if s in covered:
             continue
         if per_s[s] < rate - 6 and not any(s - 1 <= t <= s + 2 for t in mark_t):
             errors.append(f"second {s}: only {per_s[s]} frames (median {rate}) without marker")
 
-    print(f"Gaps > {GAP * 1000:.0f} ms: {len(gaps)}, explained {len(gaps) - len(unexplained)}")
+    print(f"Gaps > {GAP * 1000:.0f} ms: {len(gaps)}, explained {len(gaps) - len(unexplained)}"
+          + (f" (of these at an active mode switch: {len(mode_gaps)})" if mode_gaps else ""))
+    if modes:
+        print(f"Active mode switched: {len(modes)}x (# MODE: lines)")
     print(f"Markers: SD buffer {count['SD']} ({total['SD']} lines), queue {count['Q']} "
           f"({total['Q']} frames), chip FIFO {count['HW']}")
-    if sum(not_injected.values()):
+    if sum(not_injected.values()) and kind.startswith('REC LOSS TEST'):
         print(f"  outside the test phases (real, not injected losses): {dict(not_injected)}")
 
     if end:
@@ -224,6 +249,10 @@ def check(path):
 
     for h in notes[:15]:
         print("  Note:", h)
+    if small:
+        print(f"  Note: {len(small)} small losses (< 20 frames, no gap > {GAP * 1000:.0f} ms), first ones:")
+        for h in small[:3]:
+            print("    ", h)
     for e in errors[:30]:
         print("  ERROR:", e)
     if len(errors) > 30:

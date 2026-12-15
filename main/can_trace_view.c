@@ -8,6 +8,7 @@
 #include "can_sdw.h"              // gemeinsamer SD-Schreibweg + Zeilenformat (REC + EVT)
 #include "can_vt.h"               // nur Verlust-Testfirmware (CT_VERLUST_TEST), sonst leer
 #include "can_evt_test.h"         // nur EVT-Testfirmware (CT_EVT_TEST), sonst leer
+#include "can_flood_test.h"       // nur Flut-Testfirmware (CT_FLOOD_TEST), sonst leer
 #include "lvgl.h"
 #include "bsp/esp-bsp.h"
 #include "freertos/FreeRTOS.h"
@@ -413,14 +414,37 @@ static void ingest_task(void *arg)
         static bool     lg_prev  = false;
         static uint32_t pend_q   = 0;         // Queue-Verluste, deren Frame-Zeile selbst verworfen wurde
         static bool     pend_hw  = false;
+        static uint8_t  pend_mode  = CT_MODE_EV_NONE;   // 15.12.2026: Umschaltung Aktiv-Modus, Zeile noch nicht geschrieben
+        static bool     pend_multi = false;
         static uint32_t sb_lost  = 0;         // wegen vollem Stream-Buffer verworfene Zeilen (noch nicht vermerkt)
         static int64_t  sb_t0 = 0, sb_t1 = 0;
+#if CT_FLOOD_TEST
+        // 15.12.2026: Messzeilen der Flut-Testfirmware (can_flood_test.h), bis zum erfolgreichen Senden hier
+        static char     ft_pend[2 * FT_LINE_MAX];
+        static int      ft_n = 0;
+        if (!(s_logging && !CT_SD_STRESS)) { ft_take_lines(NULL, 0); ft_n = 0; }   // ohne Aufnahme verwerfen
+#endif
         if (!(s_logging && !CT_SD_STRESS)) lg_prev = false;
         if (s_logging && !CT_SD_STRESS) {         // im Stresstest schreibt nur der Mustergenerator
-            if (!lg_prev) { lg_prev = true; pend_q = 0; pend_hw = false; sb_lost = 0; }   // neue Aufnahme
+            if (!lg_prev) {                       // neue Aufnahme
+                lg_prev = true; pend_q = 0; pend_hw = false; sb_lost = 0;
+                pend_mode = CT_MODE_EV_NONE; pend_multi = false;
+            }
+#if CT_FLOOD_TEST
+            // nur am Frame mit der MODE-Markierung abholen (ft_publish laeuft vor dem Lesen dieses Frames) -
+            // sonst koennte die Zeile vor Frames rutschen, die noch vor dem Umschalten gelesen wurden
+            if (ft_n == 0 && (e.mode_ev != CT_MODE_EV_NONE || pend_mode != CT_MODE_EV_NONE))
+                ft_n = ft_take_lines(ft_pend, sizeof(ft_pend));
+#endif
             pend_q += e.lost_q;
             pend_hw = pend_hw || e.lost_hw;
-            static char mk[128 + 400 + 256];      // Uhrzeit-Nachtrag + VERLUST-Zeilen + Frame-Zeile, EIN Send (static: Stack schonen)
+            if (e.mode_ev != CT_MODE_EV_NONE) {   // spaeterer Wechsel gewinnt, frueherer noch offen -> "mehrfach"
+                pend_multi = pend_multi || e.mode_multi || pend_mode != CT_MODE_EV_NONE;
+                pend_mode  = e.mode_ev;
+            }
+            // Uhrzeit-Nachtrag + MODE-Zeile + VERLUST-Zeilen + Frame-Zeile, EIN Send (static: Stack schonen)
+            // (+ 2 Messzeilen in der Flut-Testfirmware)
+            static char mk[128 + 200 + (CT_FLOOD_TEST ? 2 * 256 : 0) + 400 + 256];
             int M = 0;
             bool uhr = __atomic_load_n(&s_uhr_ready, __ATOMIC_ACQUIRE);
             if (uhr) {                            // 11.12.2026: Uhrzeit nachreichen (Text fertig vom logger_task)
@@ -428,14 +452,21 @@ static void ingest_task(void *arg)
                 memcpy(mk, s_uhr_line, U);
                 M = (int)U;
             }
+            if (pend_mode != CT_MODE_EV_NONE)     // vor den VERLUST-Zeilen: Verlust beim Umschalten gehoert dazu
+                M += can_fmt_mode(mk + M, 200, pend_mode, pend_multi);
+#if CT_FLOOD_TEST
+            memcpy(mk + M, ft_pend, (size_t)ft_n);   // ft_n <= 2 * FT_LINE_MAX (= reservierter Platz)
+            M += ft_n;
+#endif
             if (sb_lost) {
                 M += snprintf(mk + M, sizeof(mk) - M, "# LOSS: %" PRIu32 " lines dropped (SD buffer full), "
                               "time_s=%lld.%06lld to %lld.%06lld\n", sb_lost,
                               (long long)(sb_t0 / 1000000), (long long)(sb_t0 % 1000000),
                               (long long)(sb_t1 / 1000000), (long long)(sb_t1 % 1000000));
             }
-            if (M < 128 + 400 - 256) M += can_fmt_lost(mk + M, 256, pend_q, pend_hw);   // gemeinsam mit EVT (can_sdw.c)
-            if (M > 128 + 400) M = 128 + 400;     // (nicht erreichbar, max. ~128 + 260 Zeichen)
+            const int MK_MARKS = (int)sizeof(mk) - 256;   // alles vor der Frame-Zeile
+            if (M < MK_MARKS - 256) M += can_fmt_lost(mk + M, 256, pend_q, pend_hw);   // gemeinsam mit EVT (can_sdw.c)
+            if (M > MK_MARKS) M = MK_MARKS;       // (nicht erreichbar, max. ~128 + 150 [+ 2 x 230] + 260 Zeichen)
             // Frame-Zeile direkt hinter die Vermerke (gemeinsames Format mit EVT-Dateien, can_sdw.c)
             int L = can_fmt_line(mk + M, 256, &e);
             // Nur ganze Zeilen: Stream-Buffer schreibt sonst den passenden Teil -> halbe Zeile im Trace.
@@ -444,6 +475,10 @@ static void ingest_task(void *arg)
             if (xStreamBufferSpacesAvailable(s_log_sb) >= (size_t)(M + L)) {
                 xStreamBufferSend(s_log_sb, mk, M + L, 0);
                 pend_q = 0; pend_hw = false; sb_lost = 0;
+                pend_mode = CT_MODE_EV_NONE; pend_multi = false;
+#if CT_FLOOD_TEST
+                ft_n = 0;
+#endif
                 if (uhr) { s_uhr_done = true; __atomic_store_n(&s_uhr_ready, false, __ATOMIC_RELEASE); }
             } else {
                 s_log_drops++;
@@ -503,7 +538,7 @@ static bool log_open_next(void)
                         "channel %s, %s\n"
                         "time_s;id;fmt;dlc;data\n",
                         CT_SD_STRESS ? "SD STRESS TEST " : CT_VERLUST_TEST ? "LOSS TEST " :
-                        CT_EVT_TEST ? "EVT TEST " : "", uhr,
+                        CT_EVT_TEST ? "EVT TEST " : CT_FLOOD_TEST ? "FLOOD TEST " : "", uhr,
                         q ? q : "no NTP", (long long)(now_us / 1000000), (long long)(now_us % 1000000),
                         can_tracer_ts_desc(), can_tracer_channel_desc(),
                         can_cfg_profile(can_tracer_get_profile())->desc);
@@ -950,7 +985,8 @@ static void refresh_cb(lv_timer_t *t)
     last_total = total;
     // Drops: Queue / Chip-FIFO-Ueberlauf (Ereignisse) / Log-Puffer
     // Verlust-Testfirmware unuebersehbar kennzeichnen (verwirft absichtlich Daten, can_vt.h)
-    const char *vt = CT_VERLUST_TEST ? "LOSS TEST!  " : CT_EVT_TEST ? "EVT TEST!  " : "";
+    const char *vt = CT_VERLUST_TEST ? "LOSS TEST!  " : CT_EVT_TEST ? "EVT TEST!  " :
+                     CT_FLOOD_TEST ? "FLOOD TEST!  " : "";
     if (s_logging)
         snprintf(val, sizeof(val), "%sREC %" PRIu64 " lines   IDs: %d   Msg/s: %" PRIu32
                  "   Drops: %" PRIu32 "/%" PRIu32 "/%" PRIu32 "%s",
@@ -1017,7 +1053,8 @@ static void refresh_cb(lv_timer_t *t)
 
     set_label(s_logbtn_lbl, CT_SD_STRESS ? (s_logging ? "TEST" : "SDT") :
                             CT_VERLUST_TEST ? (s_logging ? "VT-REC" : "VT-Log") :
-                            CT_EVT_TEST ? (s_logging ? "ET-REC" : "ET-Log") : (s_logging ? "REC" : "Log"));
+                            CT_EVT_TEST ? (s_logging ? "ET-REC" : "ET-Log") :
+                            CT_FLOOD_TEST ? (s_logging ? "FT-REC" : "FT-Log") : (s_logging ? "REC" : "Log"));
     lv_obj_set_style_bg_color(s_logbtn, lv_color_hex(s_logging ? 0xCC3030 : 0x2196F3), 0);
     // 12.12.2026: ohne SD-Karte beim Start keine Aufnahme (Karte wird nur beim Start eingebunden) ->
     // Log sperren statt stillem Zuruecksetzen; Grund steht dauerhaft in der Statuszeile

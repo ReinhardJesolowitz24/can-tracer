@@ -114,3 +114,22 @@ int can_fmt_lost(char *buf, size_t size, uint32_t lost_q, bool lost_hw)
     if (M > (int)size - 1) M = (int)size - 1;              // (nicht erreichbar, max. ~170 Zeichen)
     return M;
 }
+
+int can_fmt_mode(char *buf, size_t size, uint8_t mode_ev, bool multi)
+{
+    if (mode_ev == CT_MODE_EV_NONE || size == 0) return 0;
+    bool on = (mode_ev == CT_MODE_EV_ON);
+    int M;
+    if (mode_ev == CT_MODE_EV_OFF_DIRECT)   // direkt Normal -> Listen Only, FIFO erhalten, kein Empfangsausfall
+        M = snprintf(buf, size, "# MODE: active mode off from this line (listen only); CAN controller switched "
+                     "directly after the previous line, reception not interrupted%s\n",
+                     multi ? ", switched several times" : "");
+    else
+        M = snprintf(buf, size, "# MODE: active mode %s from this line (%s); CAN controller switched after the "
+                     "previous line, no reception for a few ms%s\n",
+                     on ? "on" : "off", on ? "ACK + keep-alive" : "listen only",
+                     multi ? ", switched several times" : "");
+    if (M < 0) M = 0;
+    if (M > (int)size - 1) M = (int)size - 1;              // (nicht erreichbar, max. ~150 Zeichen)
+    return M;
+}

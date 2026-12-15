@@ -37,3 +37,7 @@ int  can_fmt_line(char *line, size_t size, const can_trace_t *e);
 // davor; Chip-FIFO-Ueberlauf: lost_hw). Gemeinsam fuer REC- und EVT-Dateien (gleicher Wortlaut).
 // buf >= 256 B. Rueckgabe = Laenge (0 = kein Verlust).
 int  can_fmt_lost(char *buf, size_t size, uint32_t lost_q, bool lost_hw);
+
+// 15.12.2026: "# MODE:"-Zeile, wenn der Aktiv-Modus seit dem vorigen Frame umgeschaltet wurde (mode_ev/mode_multi
+// aus can_trace_t). Gemeinsam fuer REC- und EVT-Dateien. buf >= 200 B. Rueckgabe = Laenge (0 = kein Wechsel).
+int  can_fmt_mode(char *buf, size_t size, uint8_t mode_ev, bool multi);

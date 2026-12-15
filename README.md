@@ -341,7 +341,8 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
 - `id`: hex, 3 digits for 11 bit; 8 digits with prefix `x` for 29 bit.
 - `fmt`: `STD` (Classic CAN) or `FD`.
 - Lines starting with `#` are comments: file header with channel (`CAN_0`/`CAN_1`), profile, bus parameters,
-  DBC file name and CRC32, wall-clock time (if NTP is available), loss markers and the closing line of a recording:
+  DBC file name and CRC32, wall-clock time (if NTP is available), loss markers, active mode switches and the
+  closing line of a recording:
 
 ```
 # Start time 2026-12-14 10:00:00.000 CET (NTP) at time_s=12.709730, timestamps hardware (MCP2518FD, start of frame), channel CAN_1, Profile ...
@@ -349,10 +350,19 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
 # LOSS: 40 frames dropped directly before this line (receive queue full)
 # LOSS: 60 lines dropped (SD buffer full), time_s=71.000000 to 71.064340
 # LOSS: CAN chip FIFO overflow (>=1 frame), gap within the next 28 lines (FIFO depth)
+# MODE: active mode on from this line (ACK + keep-alive); CAN controller switched after the previous line, no reception for a few ms
+# MODE: active mode off from this line (listen only); CAN controller switched directly after the previous line, reception not interrupted
 # End: REC stopped, 20134415 lines since REC start, LOSSES: none
 ```
 
   No `# LOSS:` line and `LOSSES: none` in the closing line means the recording is complete.
+  A `# MODE:` line is not a loss marker: the active mode was switched on or off between the previous line
+  and this one. Switching on, the CAN controller passes through its configuration mode and receives nothing
+  for a few milliseconds; frames sent on the bus in that moment are not in the recording. (A single ECU that
+  only the tracer acknowledges repeats an unacknowledged frame, so usually nothing is missing.) Switching
+  off goes directly from normal to listen-only mode (allowed by the MCP25XXFD Family Reference Manual,
+  DS20005678, section 2.1): the controller keeps its receive FIFO and keeps receiving. Only if that fails
+  does it fall back to the configuration mode, and the line then reads like the one for switching on.
   Firmware before 14.12.2026 wrote these lines in German (and without the channel); the check tools read both.
 
 ## Wi-Fi and web page
@@ -404,8 +414,28 @@ pinned on purpose (Waveshare BSP 2.0.0, esp_lvgl_port < 2.9, esp_hosted 1.4.7 ma
 firmware of the ESP32-C6).
 
 The build directory name selects a test variant (see `main/CMakeLists.txt`): `build` is the normal
-firmware; `build_sdt`, `build_vt`, `build_evt`, `build_swts`, `build_dbct` are test builds
-(SD stress test, loss test, event test, software timestamps, DBC parser comparison).
+firmware; `build_sdt`, `build_vt`, `build_evt`, `build_flood`, `build_swts`, `build_dbct` are test
+builds (SD stress test, loss test, event test, bus flood test, software timestamps, DBC parser
+comparison).
+
+The **bus flood test** (`build_flood`) is meant as a regression test before a release. On a bench where
+the tracer is the only node besides the ECU that acknowledges frames, switch the active mode on: the
+test firmware then switches it off for 0.3–4 s and on again for 4–10 s at random. While it is off, the
+ECU repeats the frame it was sending because nobody acknowledges it (~3600–6100 frames/s at
+500 kbit/s, depending on the frame length). Record with REC and check the file with the tools below:
+every loss must be marked, and floods up to ~5100 frames/s should be recorded without loss. Every
+switch appears as a `# MODE:` line; pauses directly before such a line are the ECU going silent without
+acknowledgement and are not counted as losses by `check_losses.py`. The test firmware adds a measurement
+line per switch (numbers only), summarised by `check_trace.py`:
+
+```
+# FLOOD TEST: cycle 12, active off for 2350 ms (planned); switch 1.9 ms, FIFO drained in 0.20 ms; last phase (on, 6412 ms): 5870 frames, 0 skipped, rx_busy max 18 %
+```
+
+`switch` is the time until the controller is in the new mode (switching on: it does not receive during
+this time; switching off directly: it keeps receiving, the time includes waiting for the bus to be idle), `FIFO drained` the time to empty the receive FIFO
+before switching, `skipped` the frames dropped because the receive queue was full, and `rx_busy max` the
+highest share of time the receive task spent reading the CAN controller within 100 ms (headroom).
 
 ### Check tools
 
@@ -415,7 +445,7 @@ library only). Each ends with a `VERDICT:` line and returns exit code 0 only if 
 | Script | Checks | Verdict |
 |---|---|---|
 | `check_trace.py F:\CAN_0004.CSV` | completeness: lines, broken lines, rate, gaps, loss markers, closing line | `COMPLETE` / `LOSSES` / `UNVERIFIED` |
-| `check_losses.py F:\CAN_0004.CSV [F:\EVT_0001.CSV ...]` | every gap > 20 ms has a loss marker and every marker has a matching gap (assumes a periodic bus) | `PASSED` / `FAILED` |
+| `check_losses.py F:\CAN_0004.CSV [F:\EVT_0001.CSV ...]` | every gap > 20 ms has a loss marker (or an active mode switch) and every marker has a matching gap (assumes a periodic bus) | `PASSED` / `FAILED` |
 | `check_timestamps.py F:\CAN_0004.CSV [--bitrate 500000]` | no two frames closer than the previous frame lasts, no time going backwards | `PHYSICALLY PLAUSIBLE` / `TIMESTAMP ERRORS` |
 | `check_fw.ps1 -Ip <address>` | which build directory matches the firmware running on the tracer (over Wi-Fi) | – |
 

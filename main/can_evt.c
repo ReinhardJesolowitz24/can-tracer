@@ -329,10 +329,14 @@ void can_evt_service(void)
         // sie fehlen im Ring genauso wie im REC-Trace (Markierung steckt im Frame selbst).
         // Warteschlangen-Verlust beim ersten Frame der Datei nicht: er laege VOR dem Fenster. (FIFO-Vermerk
         // schon: die Luecke liegt in den folgenden <= 28 Zeilen.)
+        // 15.12.2026: Umschaltung Aktiv-Modus als "# MODE:"-Zeile davor (gleicher Wortlaut wie im REC-Trace).
         uint32_t lq = s_lines ? e.lost_q : 0;
-        int L = 0;
-        if (lq || e.lost_hw) L = can_fmt_lost(line, sizeof(line), lq, e.lost_hw);
-        if (L && !sdw_put(&s_w, line, (size_t)L)) L = -1;
+        int L = can_fmt_mode(line, sizeof(line), e.mode_ev, e.mode_multi);
+        if (L > 0) L = sdw_put(&s_w, line, (size_t)L) ? 0 : -1;
+        if (L == 0 && (lq || e.lost_hw)) {
+            L = can_fmt_lost(line, sizeof(line), lq, e.lost_hw);
+            if (L > 0) L = sdw_put(&s_w, line, (size_t)L) ? 0 : -1;
+        }
         if (L >= 0) L = can_fmt_line(line, sizeof(line), &e);
         if (L < 0 || !sdw_put(&s_w, line, (size_t)L)) {
             ESP_LOGE(TAG, "%s: Schreibfehler auf SD (%s) -> EVT aus", s_name, strerror(errno));

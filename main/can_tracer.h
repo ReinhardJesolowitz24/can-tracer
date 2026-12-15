@@ -16,12 +16,20 @@ typedef struct {
     bool     fd  : 1;    // CAN-FD-Frame?
     // 10.12.2026: Verlust-Markierungen fuer "# VERLUST:"-Zeilen im SD-Trace (Groesse bleibt 80 B)
     bool     lost_hw : 1;   // Chip-FIFO-Ueberlauf erkannt, unmittelbar bevor dieser Frame gelesen wurde
+    // 15.12.2026: Aktiv-Modus seit dem vorigen Frame umgeschaltet (-> "# MODE:"-Zeile im Trace).
+    // CT_MODE_EV_ON/OFF = Zustand AB diesem Frame; mode_multi = mehrfach umgeschaltet seit dem vorigen Frame.
+    uint8_t  mode_ev : 2;
+    bool     mode_multi : 1;
     uint8_t  len;        // 0..64 (entpackte DLC)
     uint16_t lost_q;     // so viele Frames fehlen DIREKT VOR diesem (Queue voll), saettigt bei 65535
     uint8_t  data[64];
     int64_t  ts_us;      // Empfangszeit (esp_timer)
 } can_trace_t;
 _Static_assert(sizeof(can_trace_t) == 80, "can_trace_t-Groesse (Queue/Ringpuffer) unveraendert halten");
+#define CT_MODE_EV_NONE 0
+#define CT_MODE_EV_ON   1   // ab diesem Frame Aktiv-Modus (ACK + Keep-Alive)
+#define CT_MODE_EV_OFF  2   // ab diesem Frame Listen Only (ueber Config-Mode, kurz kein Empfang)
+#define CT_MODE_EV_OFF_DIRECT 3   // ab diesem Frame Listen Only, direkt umgeschaltet (Empfang lief weiter)
 
 extern QueueHandle_t     g_can_rx_q;    // Ring-Buffer Richtung UI
 extern volatile uint32_t g_can_drops;   // verworfene Frames (Queue voll)

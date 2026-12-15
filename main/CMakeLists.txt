@@ -40,6 +40,7 @@ idf_component_register(
 #   idf.py -B build_sdt  build    -> SD-Stresstest (Mustergenerator statt CAN)
 #   idf.py -B build_vt   build    -> Verlust-Test (Fehlereinspeisung, main/can_vt.h)
 #   idf.py -B build_evt  build    -> EVT-Dauertest (automatische Events, main/can_evt_test.h)
+#   idf.py -B build_flood build   -> Flut-Test (Aktiv-Modus zufaellig aus/an, main/can_flood_test.h)
 #   idf.py -B build_swts build    -> Vergleich mit alten Software-Zeitstempeln
 #   idf.py -B build_ohne build    -> ohne ROM-Cache-Patch (components/esp_rom/CMakeLists.txt)
 #   idf.py -B build_dbct build    -> DBC-Parser-Abnahme: vergleicht die von SD gelesene DBC1 mit einer
@@ -52,6 +53,8 @@ elseif(CT_BUILD_DIR_NAME STREQUAL "build_vt")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_VERLUST_TEST=1)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_evt")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_EVT_TEST=1)
+elseif(CT_BUILD_DIR_NAME STREQUAL "build_flood")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_FLOOD_TEST=1)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_swts")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_HW_TS=0)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_dbct")

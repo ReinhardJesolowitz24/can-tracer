@@ -3,7 +3,8 @@
 Usage:  python check_trace.py F:\\CAN_0025.CSV [more files ...]
 
 Reports: lines, broken lines, time going backwards, rate, gaps > 12 ms, the loss markers written by
-the firmware ("# LOSS: ...") and the closing line ("# End: ..., LOSSES: ...").
+the firmware ("# LOSS: ..."), the number of active mode switches ("# MODE: ...") and the closing line
+("# End: ..., LOSSES: ...").
 Verdict:
   COMPLETE    = closing line "LOSSES: none", no loss markers, no broken lines
   LOSSES      = the firmware recorded losses (positions are listed)
@@ -12,14 +13,41 @@ Verdict:
 
 Reads recordings with English comment lines (firmware from 14.12.2026) and with the older German ones.
 """
+import re
 import sys
 import collections
 
 # comment line prefixes: (English, German before 14.12.2026)
 LOSS = ('# LOSS:', '# VERLUST:')
+MODE = '# MODE:'            # active mode switched (firmware from 15.12.2026) - not a loss marker
+FT = '# FLOOD TEST:'        # measurement line of the flood test firmware (build_flood) - not a loss marker
+RE_FT = re.compile(r'# FLOOD TEST: cycle (\d+), active (on|off) for (\d+) ms \(planned\); switch ([\d.]+) ms, '
+                   r'FIFO drained in ([\d.]+) ms( \(NOT EMPTY\))?; last phase \((on|off), (\d+) ms\): (\d+) frames, '
+                   r'(\d+) skipped, rx_busy max (\d+) %')
 END = ('# End:', '# Ende:')
 TIME = ('# Time ', '# Uhrzeit ')
 NO_LOSSES = ('LOSSES: none', 'VERLUSTE: keine')
+
+
+def print_flood_test(ft):
+    """Summary of the "# FLOOD TEST:" lines (only numbers)."""
+    cycles = max(int(g[0]) for g in ft)
+    sw = [float(g[3]) for g in ft]
+    dr = [float(g[4]) for g in ft]
+    not_empty = sum(1 for g in ft if g[5])
+    print(f"Flood test: {len(ft)} switches, cycles up to {cycles}")
+    print(f"  switch (controller not receiving) ms: min {min(sw):.1f}  max {max(sw):.1f}")
+    print(f"  FIFO drained before switching ms: max {max(dr):.2f}, not empty {not_empty}x")
+    for ph in ('on', 'off'):
+        rows = [g for g in ft if g[6] == ph]
+        if not rows:
+            continue
+        busy = [int(g[10]) for g in rows]
+        skipped = sum(int(g[9]) for g in rows)
+        frames = sum(int(g[8]) for g in rows)
+        rate = max(int(g[8]) * 1000 / int(g[7]) for g in rows if int(g[7]) > 0)
+        print(f"  phases '{ph}': {len(rows)}, frames {frames}, skipped {skipped}, highest mean rate {rate:.0f}/s, "
+              f"rx_busy max {max(busy)} % (median {sorted(busy)[len(busy) // 2]} %)")
 
 
 def check(path):
@@ -31,6 +59,8 @@ def check(path):
     start_comment = None
     losses = []             # (line number, text)
     time_added = []         # (line number, text) "# Time ... (NTP) at time_s=..."
+    modes = 0               # "# MODE:" lines (active mode switched)
+    ft = []                 # parsed "# FLOOD TEST:" lines
     end = None
     with open(path, 'r', encoding='utf-8', errors='replace') as f:
         for nr, line in enumerate(f, 1):
@@ -38,6 +68,14 @@ def check(path):
             if line.startswith('#'):
                 if line.startswith(LOSS):
                     losses.append((nr, line))
+                elif line.startswith(MODE):
+                    modes += 1
+                elif line.startswith(FT):
+                    m = RE_FT.match(line)
+                    if m:
+                        ft.append(m.groups())
+                    else:
+                        losses.append((nr, 'UNREADABLE FLOOD TEST LINE: ' + line[:80]))
                 elif line.startswith(END):
                     end = line
                 elif line.startswith(TIME) and start_comment is not None:
@@ -90,6 +128,10 @@ def check(path):
         if rates and dur > 0:
             print(f"Rate:   mean {n / dur:.1f}/s, full seconds min {min(rates)} max {max(rates)}")
     print(f"Gaps > 12 ms: {len(gaps)}" + ("  (note - can also be a quiet bus)" if gaps else ""))
+    if modes:
+        print(f"Active mode switched: {modes}x (# MODE: lines, not a loss)")
+    if ft:
+        print_flood_test(ft)
     for dt, t in sorted(gaps, reverse=True)[:5]:
         print(f"  {dt * 1000:.1f} ms at t={t:.3f}")
     print(f"Loss markers: {len(losses)}")

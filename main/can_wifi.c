@@ -237,10 +237,14 @@ static esp_err_t ids_get(httpd_req_t *req)
 #ifndef CT_EVT_TEST
 #define CT_EVT_TEST 0
 #endif
+#ifndef CT_FLOOD_TEST
+#define CT_FLOOD_TEST 0
+#endif
             out_printf(&o, ",\"fw\":{\"elf\":");
             out_jstr(&o, sha);
-            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"rom_patch\":%s,\"idf\":", CT_SD_STRESS ? "true" : "false",
-                       CT_VERLUST_TEST ? "true" : "false", CT_EVT_TEST ? "true" : "false",
+            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"rom_patch\":%s,\"idf\":",
+                       CT_SD_STRESS ? "true" : "false", CT_VERLUST_TEST ? "true" : "false",
+                       CT_EVT_TEST ? "true" : "false", CT_FLOOD_TEST ? "true" : "false",
                        rom_patch ? "true" : "false");
             out_jstr(&o, ad->idf_ver);
             out_printf(&o, ",\"build\":");

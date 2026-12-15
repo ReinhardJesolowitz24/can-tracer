@@ -47,6 +47,8 @@ static IRAM_ATTR bool on_rx_done(twai_node_handle_t node,
         memcpy(e.data, buf, e.len);
         e.lost_hw = false;      // TWAI-Backend: keine Verlust-Markierung (nur MCP2518FD)
         e.lost_q  = 0;
+        e.mode_ev = CT_MODE_EV_NONE;
+        e.mode_multi = false;
 
         BaseType_t hp = pdFALSE;
         if (xQueueSendFromISR(g_can_rx_q, &e, &hp) != pdTRUE) {

@@ -26,8 +26,14 @@
 #include "ct_hosted_patch.h"   // Zaehler aus der lokal gepatchten esp_hosted-Kopie
 #include "can_vt.h"            // nur Verlust-Testfirmware (CT_VERLUST_TEST), sonst leer
 #include "can_cfg.h"           // Profile (Bit-Timing, Keep-Alive) von der SD-Karte
+#include "can_flood_test.h"    // nur Flut-Testfirmware (CT_FLOOD_TEST), sonst leer
+#if CT_FLOOD_TEST
+#include "esp_random.h"
+#endif
 #include <string.h>
 #include <inttypes.h>
+#include <stdarg.h>
+#include <stdio.h>
 
 // --- Verdrahtung P4 <-> HAT, alles ueber die gelbe HAT-Messleiste ----------
 // IO46/47/48 sind auf dem P4-Board nicht als SPI nutzbar (board-intern belegt).
@@ -137,6 +143,77 @@ static volatile uint32_t   s_isr_hits = 0;  // Diagnose: kommt INT ueberhaupt an
 static bool                s_rx_more    = false;  // nur rx_task: Schleife wegen RX_SLICE_US verlassen, FIFO nicht leer
 static volatile uint32_t   s_rx_busy_us = 0;      // laufende Summe Lesezeit (nur rx_task schreibt; diag bildet Differenz, Ueberlauf egal)
 static volatile uint32_t   s_rx_skipped = 0;      // laufende Summe: Frames, die wegen voller Queue nur freigegeben wurden
+static bool rx_read_fifo(int64_t budget_us);      // Lese-Schleife (unten bei rx_task)
+
+// 15.12.2026 (Flut-Test, 4 Chip-FIFO-Ueberlaeufe direkt nach dem Ausschalten): Logzeilen aus dem Umschaltpfad
+// nicht in mcp_rx ausgeben. Die Konsolen-UART blockiert den ausgebenden Task, sobald ihr Hardware-Puffer voll
+// ist (~10 ms fuer zwei Zeilen), waehrend eine Flut den Chip-FIFO (26) in 5-7 ms fuellt.
+// 1. Fassung (Ausgabe aufgeschoben bis FIFO leer) reichte nicht (3. Flut-Test, wieder 4 Ueberlaeufe, alle am
+// ersten Frame einer DLC-8-Flut): direkt nach dem Ausschalten ist der FIFO kurz leer, weil die ECU erst ~4,7 ms
+// spaeter mit der Flut beginnt -> genau dann wurde ausgegeben, mcp_rx stand ~10 ms, 26 Frames gelesen, Rest weg.
+// Jetzt: Text hier nur formatieren und ohne Warten in eine Queue legen; ausgegeben wird im Task mcp_log
+// (niedrige Prioritaet, Kern 0). Queue voll -> Zeile verworfen und gezaehlt (nur Diagnose, kein CAN-Verlust).
+#define DLOG_N       8
+typedef struct { esp_log_level_t lvl; char txt[120]; } dlog_t;
+static QueueHandle_t     s_dlog_q    = NULL;
+static volatile uint32_t s_dlog_lost = 0;
+static void dlog(esp_log_level_t lvl, const char *fmt, ...)
+{
+    dlog_t d;
+    d.lvl = lvl;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(d.txt, sizeof(d.txt), fmt, ap);
+    va_end(ap);
+    if (!s_dlog_q || xQueueSend(s_dlog_q, &d, 0) != pdTRUE) s_dlog_lost++;
+}
+static void dlog_task(void *arg)
+{
+    dlog_t d;
+    uint32_t lost_seen = 0;
+    for (;;) {
+        if (xQueueReceive(s_dlog_q, &d, portMAX_DELAY) != pdTRUE) continue;
+        ESP_LOG_LEVEL(d.lvl, TAG, "%s", d.txt);
+        uint32_t lost = s_dlog_lost;
+        if (lost != lost_seen) {
+            ESP_LOGW(TAG, "%" PRIu32 " Logzeilen verworfen (Log-Queue voll)", lost - lost_seen);
+            lost_seen = lost;
+        }
+    }
+}
+
+// 15.12.2026: Umschaltung Aktiv-Modus fuer die "# MODE:"-Zeile (nur rx_task). Haengt am naechsten Frame,
+// der in die Queue kommt (wie die Verlust-Markierungen).
+static uint8_t s_mode_ev    = CT_MODE_EV_NONE;
+static bool    s_mode_multi = false;
+static void mode_event_ev(uint8_t ev)
+{
+    if (s_mode_ev != CT_MODE_EV_NONE) s_mode_multi = true;   // vorige Umschaltung hing noch an keinem Frame
+    s_mode_ev = ev;
+}
+static void mode_event(bool now_active)
+{
+    mode_event_ev(now_active ? CT_MODE_EV_ON : CT_MODE_EV_OFF);
+}
+
+// 15.12.2026: Jeder Moduswechsel geht ueber den Config-Mode, und der setzt den Chip-FIFO zurueck. Frames, die
+// dann noch ungelesen darin lagen, waren schon bestaetigt (ACK) und gingen bisher OHNE Vermerk verloren
+// (rx_task schaltete gleich nach dem Aufwachen, vor dem Lesen). Deshalb vorher leerlesen. Gelingt das nicht
+// (Dauerflut schneller als das Lesen), wird der Rest als Chip-FIFO-Verlust am naechsten Frame vermerkt.
+#define RX_SWITCH_DRAIN_US 3000
+static uint32_t s_last_drain_us  = 0;     // nur rx_task: Messwerte der letzten Umschaltung (Flut-Test-Zeile)
+static bool     s_last_drain_ok  = true;
+static uint32_t s_last_switch_us = 0;
+static void rx_drain_before_switch(void)
+{
+    int64_t t0 = esp_timer_get_time();
+    s_last_drain_ok = rx_read_fifo(RX_SWITCH_DRAIN_US);
+    s_last_drain_us = (uint32_t)(esp_timer_get_time() - t0);
+    if (s_last_drain_ok) return;
+    g_can_hw_ovf++;
+    s_mark_hw = true;
+    dlog(ESP_LOG_WARN, "Umschalten: Chip-FIFO nicht leer (Dauerflut) -> Rest verworfen, als FIFO-Verlust vermerkt");
+}
 static volatile uint32_t   s_diag_trec = 0; // letzter C1TREC-Wert aus diag_task (fuer WLAN-Diagnose)
 
 // Kanal (nur rx_task schaltet um)
@@ -150,6 +227,12 @@ static volatile int        s_req_active = -1;     // Wunsch (-1 = keiner, 0 = au
 static volatile uint32_t   s_nm_ok = 0, s_nm_fail = 0;
 static bool                s_tx_pending = false;
 static int64_t             s_next_nm_us = 0;
+#if CT_FLOOD_TEST
+static volatile bool       s_ft_armed   = false;  // Bediener hat "Aktiv" eingeschaltet -> Zyklus laeuft
+static volatile bool       s_ft_start   = false;  // Bediener hat (neu) eingeschaltet -> rx_task beginnt von vorn
+static int64_t             s_ft_next_us = 0;      // nur rx_task (64 Bit, nicht atomar): naechster Wechsel, 0 = Start
+static uint32_t            s_ft_cycles  = 0;      // nur rx_task: Anzahl "Aktiv aus"
+#endif
 
 // SPI OHNE DMA: Transfers <= 64 Byte laufen direkt ueber die SPI-Hardware-Register.
 // Mit DMA verlangt der P4 64-Byte-Cache-Line-Ausrichtung von Adresse UND Laenge -> der
@@ -364,6 +447,7 @@ static bool mcp_apply_timing(can_profile_t p)
 // (nur im Listen-Only erlaubt; Aktiv-Modus blockiert den Wechsel, siehe can_tracer_set_profile)
 static void mcp_switch_profile(can_profile_t p)
 {
+    rx_drain_before_switch();
     bool ok = mcp_set_mode(MODE_CONFIG);
     ok = mcp_apply_timing(p) && ok;
     ok = mcp_set_mode(MODE_LISTEN_ONLY) && ok;
@@ -380,32 +464,62 @@ static void mcp_switch_active(bool on)
 {
     const can_cfg_profile_t *c = can_cfg_profile(s_profile);
     if (on && !c->act_ok) {
-        ESP_LOGW(TAG, "Aktiv-Modus im Profil %s nicht konfiguriert ([active]) - ignoriert", c->name);
+        dlog(ESP_LOG_WARN, "Aktiv-Modus im Profil %s nicht konfiguriert ([active]) - ignoriert", c->name);
         return;
+    }
+    // 15.12.2026: erst leerlesen (Config-Mode setzt den FIFO zurueck), Logzeilen aufgeschoben (dlog),
+    // Umschaltung als "# MODE:"-Zeile am naechsten Frame (mode_event)
+    rx_drain_before_switch();
+    int64_t sw_t0 = esp_timer_get_time();                    // Dauer bis Zielmodus (Flut-Test-Zeile)
+    // 15.12.2026 (2. Flut-Test: beim Ausschalten fehlte meist 1 Frame ohne Vermerk): Der Config-Mode wird erst
+    // nach dem laufenden Frame wirksam. Diesen Frame bestaetigt der Chip noch (ACK), legt ihn ab und loescht ihn
+    // beim Eintritt in den Config-Mode mit dem FIFO-Reset; die ECU wiederholt ihn nicht. Deshalb aus dem
+    // Normal-Mode DIREKT nach Listen Only: laut MCP25XXFD Family Reference Manual (DS20005678E, Abschnitt 2.1,
+    // Bild 2-1) sind nur Wechsel innerhalb der Normal- bzw. innerhalb der Debug-Modes verboten; Listen Only ist
+    // ein Debug-Mode. Der Wechsel wird bei Bus Idle wirksam, FIFO und Empfang laufen weiter.
+    // Gelingt er nicht (OPMOD bleibt), wie bisher ueber den Config-Mode.
+    if (!on && s_active) {
+        s_tx_pending = false;                                // im Listen Only wird TXREQ ignoriert
+        if (mcp_set_mode(MODE_LISTEN_ONLY)) {
+            s_last_switch_us = (uint32_t)(esp_timer_get_time() - sw_t0);
+            s_active = false;
+#if CT_HW_TS
+            ts_sync(false);   // wie bei den anderen Moduswechseln
+#endif
+            mode_event_ev(CT_MODE_EV_OFF_DIRECT);
+            dlog(ESP_LOG_INFO, "Aktiv-Modus aus -> Listen Only (direkt, FIFO erhalten)");
+            return;
+        }
+        dlog(ESP_LOG_WARN, "direkter Wechsel nach Listen Only fehlgeschlagen (OPMOD=%" PRIu32 ") -> ueber Config",
+             (reg_read32(REG_C1CON) >> 21) & 7);
     }
     bool ok = mcp_set_mode(MODE_CONFIG);
     s_tx_pending = false;
     if (on && ok && mcp_set_mode(c->fd ? MODE_NORMAL_FD : MODE_NORMAL_CAN20)) {
+        s_last_switch_us = (uint32_t)(esp_timer_get_time() - sw_t0);
 #if CT_HW_TS
         ts_sync(false);   // Moduswechsel (siehe mcp_switch_profile)
 #endif
         s_active     = true;
         s_next_nm_us = esp_timer_get_time();                 // erste Keep-Alive-Botschaft sofort
-        ESP_LOGW(TAG, "AKTIV: Normal-Mode (ACK) + Keep-Alive alle %" PRIu32 " ms", c->act_cycle_ms);
+        mode_event(true);
+        dlog(ESP_LOG_WARN, "AKTIV: Normal-Mode (ACK) + Keep-Alive alle %" PRIu32 " ms", c->act_cycle_ms);
         return;
     }
     // aus, oder Einschalten fehlgeschlagen -> sicher zurueck in Listen Only
     s_active = false;
     bool lom = mcp_set_mode(MODE_LISTEN_ONLY);
+    s_last_switch_us = (uint32_t)(esp_timer_get_time() - sw_t0);
 #if CT_HW_TS
     ts_sync(false);
 #endif
+    mode_event(false);
     if (lom) {
-        if (on) ESP_LOGE(TAG, "Aktiv-Modus konnte nicht gesetzt werden -> Listen Only");
-        else    ESP_LOGI(TAG, "Aktiv-Modus aus -> Listen Only");
+        if (on) dlog(ESP_LOG_ERROR, "Aktiv-Modus konnte nicht gesetzt werden -> Listen Only");
+        else    dlog(ESP_LOG_INFO, "Aktiv-Modus aus -> Listen Only");
     } else {
-        ESP_LOGE(TAG, "Rueckkehr in Listen Only FEHLGESCHLAGEN (OPMOD=%" PRIu32 ")",
-                 (reg_read32(REG_C1CON) >> 21) & 7);
+        dlog(ESP_LOG_ERROR, "Rueckkehr in Listen Only FEHLGESCHLAGEN (OPMOD=%" PRIu32 ")",
+             (reg_read32(REG_C1CON) >> 21) & 7);
     }
 }
 
@@ -576,7 +690,9 @@ static void bus_detach(int ch)
 static void mcp_switch_channel(int ch)
 {
     if (ch == s_ch) return;
-    mcp_reset();                                       // alter Chip -> Config-Mode, INT aus, kein Busverkehr
+    rx_read_fifo(RX_SWITCH_DRAIN_US);                  // 15.12.2026: Rest des alten Kanals noch abholen (kein Vermerk:
+                                                       // ein Rest gehoert zum alten Bus, nicht vor den ersten neuen Frame)
+    mcp_reset();                                     // alter Chip -> Config-Mode, INT aus, kein Busverkehr
     xSemaphoreTake(s_spi_mtx, portMAX_DELAY);          // diag_task darf waehrenddessen nicht zugreifen
     bus_detach(s_ch);
     s_ch    = ch;
@@ -599,6 +715,152 @@ static void IRAM_ATTR int_isr(void *arg)
     if (hp) portYIELD_FROM_ISR();
 }
 
+#if CT_FLOOD_TEST
+static uint32_t ft_rand_ms(uint32_t lo, uint32_t hi) { return lo + esp_random() % (hi - lo + 1); }
+
+// ---- Messzeilen je Umschaltung (can_flood_test.h): rx_task schreibt, can_ingest holt ab (ft_take_lines) ----
+typedef struct {
+    uint32_t cycle, planned_ms, switch_us, drain_us, phase_ms, frames, skipped;
+    uint8_t  busy_max;          // %
+    bool     now_active, drain_ok;
+} ft_info_t;
+#define FT_RING 8
+static ft_info_t         s_ft_ring[FT_RING];
+static uint32_t          s_ft_wr = 0;           // nur unter s_ft_mux
+static uint32_t          s_ft_rd = 0;           // nur can_ingest (unter s_ft_mux gelesen/geschrieben)
+static uint32_t          s_ft_lost = 0;         // Zeilen, die wegen vollem Ring nicht mehr abgeholt wurden
+static portMUX_TYPE      s_ft_mux = portMUX_INITIALIZER_UNLOCKED;
+// Phase (nur rx_task)
+static int64_t           s_ft_ph_t0 = 0;
+static uint64_t          s_ft_ph_rx0 = 0;
+static uint32_t          s_ft_ph_sk0 = 0;
+static uint8_t           s_ft_busy_max = 0;
+static int64_t           s_ft_win_t0 = 0;       // 100-ms-Fenster fuer rx_busy
+static uint32_t          s_ft_win_b0 = 0;
+
+static void ft_phase_begin(int64_t now)
+{
+    s_ft_ph_t0 = now;
+    s_ft_ph_rx0 = s_rx_count;                   // rx_task ist einziger Schreiber -> Lesen hier ohne Sperre ok
+    s_ft_ph_sk0 = s_rx_skipped;
+    s_ft_busy_max = 0;
+    s_ft_win_t0 = now; s_ft_win_b0 = s_rx_busy_us;
+}
+
+// rx_busy in 100-ms-Fenstern, Maximum je Phase
+static void ft_busy_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    int64_t dt  = now - s_ft_win_t0;
+    if (dt < 100000) return;
+    uint32_t b = s_rx_busy_us;
+    uint32_t pct = (uint32_t)((uint64_t)(b - s_ft_win_b0) * 100u / (uint64_t)dt);
+    if (pct > 100) pct = 100;
+    if (pct > s_ft_busy_max) s_ft_busy_max = (uint8_t)pct;
+    s_ft_win_t0 = now; s_ft_win_b0 = b;
+}
+
+// Nach einer Umschaltung: Werte der abgelaufenen Phase + der Umschaltung in den Ring, neue Phase beginnen
+static void ft_publish(bool now_active, uint32_t planned_ms)
+{
+    int64_t now = esp_timer_get_time();
+    ft_busy_tick();
+    ft_info_t f = {
+        .cycle = s_ft_cycles, .planned_ms = planned_ms,
+        .switch_us = s_last_switch_us, .drain_us = s_last_drain_us, .drain_ok = s_last_drain_ok,
+        .phase_ms = (uint32_t)((now - s_ft_ph_t0) / 1000),
+        .frames = (uint32_t)(s_rx_count - s_ft_ph_rx0), .skipped = s_rx_skipped - s_ft_ph_sk0,
+        .busy_max = s_ft_busy_max, .now_active = now_active,
+    };
+    taskENTER_CRITICAL(&s_ft_mux);
+    s_ft_ring[s_ft_wr % FT_RING] = f;
+    s_ft_wr++;
+    taskEXIT_CRITICAL(&s_ft_mux);
+    ft_phase_begin(now);
+}
+
+int ft_take_lines(char *buf, size_t size)
+{
+    int M = 0;
+    for (;;) {
+        ft_info_t f;
+        uint32_t lost = 0;
+        taskENTER_CRITICAL(&s_ft_mux);
+        if (s_ft_wr - s_ft_rd > FT_RING) {                // Ring uebergelaufen -> aelteste verloren
+            lost = s_ft_wr - s_ft_rd - FT_RING;
+            s_ft_rd = s_ft_wr - FT_RING;
+        }
+        bool have = (s_ft_rd != s_ft_wr);
+        if (have) f = s_ft_ring[s_ft_rd % FT_RING];
+        if (!buf) s_ft_rd = s_ft_wr;                      // verwerfen (keine Aufnahme)
+        taskEXIT_CRITICAL(&s_ft_mux);
+        if (!buf) { s_ft_lost = 0; return 0; }
+        s_ft_lost += lost;
+        if (!have) return M;
+        if (size - (size_t)M < FT_LINE_MAX) return M;    // naechste Zeile beim naechsten Frame
+        char lostx[48] = "";
+        if (s_ft_lost) { snprintf(lostx, sizeof(lostx), " (%" PRIu32 " earlier lines lost)", s_ft_lost); }
+        int L = snprintf(buf + M, FT_LINE_MAX,
+                         "# FLOOD TEST: cycle %" PRIu32 ", active %s for %" PRIu32 " ms (planned); switch %" PRIu32
+                         ".%" PRIu32 " ms, FIFO drained in %" PRIu32 ".%02" PRIu32 " ms%s; last phase (%s, %" PRIu32
+                         " ms): %" PRIu32 " frames, %" PRIu32 " skipped, rx_busy max %u %%%s\n",
+                         f.cycle, f.now_active ? "on" : "off", f.planned_ms,
+                         f.switch_us / 1000, (f.switch_us % 1000) / 100, f.drain_us / 1000, (f.drain_us % 1000) / 10,
+                         f.drain_ok ? "" : " (NOT EMPTY)", f.now_active ? "off" : "on", f.phase_ms,
+                         f.frames, f.skipped, (unsigned)f.busy_max, lostx);
+        if (L < 0) return M;
+        if (L > FT_LINE_MAX - 1) L = FT_LINE_MAX - 1;     // (nicht erreichbar, max. ~230 Zeichen)
+        buf[M + L - 1] = '\n';                            // bei Kuerzung trotzdem ganze Zeile
+        M += L;
+        s_ft_lost = 0;
+        taskENTER_CRITICAL(&s_ft_mux);
+        if (s_ft_wr - s_ft_rd <= FT_RING) s_ft_rd++;      // (sonst inzwischen uebergelaufen -> oben neu ordnen)
+        taskEXIT_CRITICAL(&s_ft_mux);
+    }
+}
+
+// Flut-Test (can_flood_test.h): Aktiv-Modus zufaellig aus/an, solange der Bediener ihn eingeschaltet hat
+static void ft_tick(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (s_ft_start) { s_ft_start = false; s_ft_next_us = 0; }
+    if (s_ft_next_us == 0) {                              // gerade gestartet
+        if (!s_active) {
+            if (s_req_active < 0) {                       // Einschalten wurde abgelehnt (Profil ohne [active])
+                s_ft_armed = false;
+                dlog(ESP_LOG_ERROR, "FLUT-TEST nicht gestartet: Aktiv-Modus nicht moeglich");
+            }
+            return;                                       // sonst: Anforderung noch nicht abgearbeitet
+        }
+        s_ft_next_us = now + (int64_t)ft_rand_ms(FT_ON_MIN_MS, FT_ON_MAX_MS) * 1000;
+        ft_phase_begin(now);
+        dlog(ESP_LOG_WARN, "FLUT-TEST gestartet (an %d..%d ms, aus %d..%d ms)",
+             FT_ON_MIN_MS, FT_ON_MAX_MS, FT_OFF_MIN_MS, FT_OFF_MAX_MS);
+        return;
+    }
+    ft_busy_tick();
+    if (now < s_ft_next_us) return;
+    if (s_active) {
+        uint32_t off = ft_rand_ms(FT_OFF_MIN_MS, FT_OFF_MAX_MS);
+        s_ft_cycles++;
+        mcp_switch_active(false);
+        ft_publish(false, off);
+        dlog(ESP_LOG_WARN, "FLUT-TEST: Zyklus %" PRIu32 ", Aktiv aus fuer %" PRIu32 " ms", s_ft_cycles, off);
+        s_ft_next_us = now + (int64_t)off * 1000;
+    } else {
+        uint32_t on = ft_rand_ms(FT_ON_MIN_MS, FT_ON_MAX_MS);
+        mcp_switch_active(true);
+        if (!s_active) {
+            s_ft_armed = false;
+            dlog(ESP_LOG_ERROR, "FLUT-TEST beendet: Aktiv-Modus liess sich nicht wieder einschalten");
+            return;
+        }
+        ft_publish(true, on);
+        s_ft_next_us = now + (int64_t)on * 1000;
+    }
+}
+#endif
+
 static void rx_task(void *arg)
 {
     for (;;) {
@@ -609,17 +871,20 @@ static void rx_task(void *arg)
         int req = s_req_profile;                             // Profilwechsel angefordert?
         if (req >= 0) {
             s_req_profile = -1;
-            if (s_active) ESP_LOGW(TAG, "Profilwechsel im Aktiv-Modus gesperrt");
+            if (s_active) dlog(ESP_LOG_WARN, "Profilwechsel im Aktiv-Modus gesperrt");
             else          mcp_switch_profile((can_profile_t)req);
         }
         int rc = s_req_ch;                                   // Kanalwechsel angefordert?
         if (rc >= 0) {
             s_req_ch = -1;
-            if (s_active) ESP_LOGW(TAG, "Kanalwechsel im Aktiv-Modus gesperrt");
+            if (s_active) dlog(ESP_LOG_WARN, "Kanalwechsel im Aktiv-Modus gesperrt");
             else          mcp_switch_channel(rc);
         }
         int ra = s_req_active;                               // Aktiv-Modus an/aus?
         if (ra >= 0) { s_req_active = -1; if ((bool)ra != s_active) mcp_switch_active(ra); }
+#if CT_FLOOD_TEST
+        if (s_ft_armed) ft_tick();
+#endif
 
 #if CT_HW_TS
         // Zeitbasis-Abgleich alle 100 ms (haelt auch die 64-Bit-Erweiterung des TBC aktuell, Busruhe egal)
@@ -642,92 +907,104 @@ static void rx_task(void *arg)
         // 15.12.2026 (Lasttest Bus-Flut): Die Schleife laeuft hoechstens RX_SLICE_US am Stueck, dann geht es
         // oben weiter (Anforderungen Aktiv/Kanal/Profil, ts_sync) - vorher hing sie bei Dauerflut fest.
         // s_rx_more = FIFO war beim Abbruch noch nicht leer -> oben NICHT auf INT warten.
-        int64_t slice_t0 = esp_timer_get_time();
-        s_rx_more = false;
-        for (;;) {
-            // FIFOSTA1 + FIFOUA1 liegen hintereinander (0x060/0x064) -> EIN Transfer statt zwei
-            uint8_t su[8];
-            reg_read_buf(REG_C1FIFOSTA1, su, sizeof(su));
-            uint32_t sta = su[0] | (su[1] << 8) | (su[2] << 16) | ((uint32_t)su[3] << 24);
-            if (sta & (1u << 3)) {                           // RXOVIF: Chip-FIFO war voll
-                g_can_hw_ovf++;
-                s_mark_hw = true;                            // naechster gelesener Frame traegt die Markierung
-                reg_write32(REG_C1FIFOSTA1, 0);              // RXOVIF loeschen (Rest read-only)
-            }
-            if (!(sta & 0x1)) break;                         // TFNRFNIF=0: FIFO leer
-            uint16_t ua = su[4] | (su[5] << 8);
+        s_rx_more = !rx_read_fifo(RX_SLICE_US);
+    }
+}
 
-            // 15.12.2026: Queue voll -> Frame gar nicht erst lesen, nur zaehlen und freigeben. Vorher wurde
-            // jeder verworfene Frame komplett ueber SPI gelesen; bei ~5100 Frames/s war mcp_rx dadurch
-            // dauerbeschaeftigt und can_ingest (gleicher Kern, niedrigere Prioritaet) bekam fast keine
-            // Rechenzeit -> statt ~3600/s kamen nur ~180 Frames/s in die Datei (Einbruch statt Saettigung).
-            // Der Verlust bleibt exakt gezaehlt und wird am naechsten durchgekommenen Frame vermerkt.
-            if (uxQueueSpacesAvailable(g_can_rx_q) == 0) {
-                g_can_drops++;
-                if (s_lost_q < 0xFFFF) s_lost_q++;
-                s_rx_skipped++;
-                taskENTER_CRITICAL(&s_cnt_mux);
-                s_rx_count++;
-                taskEXIT_CRITICAL(&s_cnt_mux);
-                reg_write32(REG_C1FIFOCON1, s_fifocon1 | (1u << 8));  // UINC: FIFO weiterschieben
-                if (esp_timer_get_time() - slice_t0 >= RX_SLICE_US) { s_rx_more = true; break; }
-                continue;
-            }
+// Chip-FIFO lesen, bis er leer ist oder budget_us um sind (nur rx_task, auch aus den Umschaltfunktionen).
+// Rueckgabe true = FIFO leer.
+static bool rx_read_fifo(int64_t budget_us)
+{
+    int64_t slice_t0 = esp_timer_get_time();
+    bool empty = false;
+    for (;;) {
+        // FIFOSTA1 + FIFOUA1 liegen hintereinander (0x060/0x064) -> EIN Transfer statt zwei
+        uint8_t su[8];
+        reg_read_buf(REG_C1FIFOSTA1, su, sizeof(su));
+        uint32_t sta = su[0] | (su[1] << 8) | (su[2] << 16) | ((uint32_t)su[3] << 24);
+        if (sta & (1u << 3)) {                           // RXOVIF: Chip-FIFO war voll
+            g_can_hw_ovf++;
+            s_mark_hw = true;                            // naechster gelesener Frame traegt die Markierung
+            reg_write32(REG_C1FIFOSTA1, 0);              // RXOVIF loeschen (Rest read-only)
+        }
+        if (!(sta & 0x1)) { empty = true; break; }       // TFNRFNIF=0: FIFO leer
+        uint16_t ua = su[4] | (su[5] << 8);
 
-            // 15.12.2026: Nur so viel lesen, wie der Frame hat. Erst Header + 8 Byte (Classic komplett,
-            // 20 Byte in EINEM Transfer statt immer 76 Byte in zwei), Rest nur bei FD-Frames > 8 Byte.
-            // RAM-Zugriffe bleiben 4-Byte-ausgerichtet (ua, RX_HDR und die Laengen sind Vielfache von 4).
-            uint8_t obj[RX_HDR + 64];                        // Header (8 bzw. 12 mit Zeitstempel) + max 64 Daten
-            reg_read_buf(RAM_START + ua, obj, RX_HDR + 8);
-
-            uint32_t r0 = obj[0] | (obj[1] << 8) | (obj[2] << 16) | ((uint32_t)obj[3] << 24);
-            uint32_t r1 = obj[4] | (obj[5] << 8) | (obj[6] << 16) | ((uint32_t)obj[7] << 24);
-
-            can_trace_t e;
-            bool ide = (r1 >> 4) & 1;                        // Extended?
-            e.ext = ide;
-            e.fd  = (r1 >> 7) & 1;                           // FDF
-            e.len = dlc2len(r1 & 0x0F);
-            if (e.len > 64) e.len = 64;
-            if (e.len > 8) {
-                size_t rest = ((e.len + 3u) & ~3u) - 8;      // auf 4 Byte aufgerundet, max 56 -> ein Transfer
-                reg_read_buf(RAM_START + ua + RX_HDR + 8, obj + RX_HDR + 8, rest);
-            }
-            if (ide) {
-                uint32_t sid = r0 & 0x7FF;
-                uint32_t eid = (r0 >> 11) & 0x3FFFF;
-                e.id = (sid << 18) | eid;                    // 29-bit
-            } else {
-                e.id = r0 & 0x7FF;                           // 11-bit
-            }
-#if CT_HW_TS
-            // 3. Wort = TBC-Stand am Frame-Anfang (SOF), vom Chip beim Empfang gesetzt
-            uint32_t r2 = obj[8] | (obj[9] << 8) | (obj[10] << 16) | ((uint32_t)obj[11] << 24);
-            e.ts_us = ts_frame(r2);
-#else
-            e.ts_us = esp_timer_get_time();                  // Software: Zeit beim Auslesen
-#endif
-            memcpy(e.data, obj + RX_HDR, e.len);             // Daten hinter dem Header
-            // 10.12.2026: Verluste am naechsten DURCHGEKOMMENEN Frame markieren (-> "# VERLUST:" im Trace)
-            e.lost_hw = s_mark_hw;
-            e.lost_q  = s_lost_q;
-
-            if (xQueueSend(g_can_rx_q, &e, 0) != pdTRUE) {
-                g_can_drops++;
-                if (s_lost_q < 0xFFFF) s_lost_q++;           // Markierungen bleiben fuer den naechsten Frame
-            } else {
-                s_mark_hw = false;
-                s_lost_q  = 0;
-            }
+        // 15.12.2026: Queue voll -> Frame gar nicht erst lesen, nur zaehlen und freigeben. Vorher wurde
+        // jeder verworfene Frame komplett ueber SPI gelesen; bei ~5100 Frames/s war mcp_rx dadurch
+        // dauerbeschaeftigt und can_ingest (gleicher Kern, niedrigere Prioritaet) bekam fast keine
+        // Rechenzeit -> statt ~3600/s kamen nur ~180 Frames/s in die Datei (Einbruch statt Saettigung).
+        // Der Verlust bleibt exakt gezaehlt und wird am naechsten durchgekommenen Frame vermerkt.
+        if (uxQueueSpacesAvailable(g_can_rx_q) == 0) {
+            g_can_drops++;
+            if (s_lost_q < 0xFFFF) s_lost_q++;
+            s_rx_skipped++;
             taskENTER_CRITICAL(&s_cnt_mux);
             s_rx_count++;
             taskEXIT_CRITICAL(&s_cnt_mux);
-
             reg_write32(REG_C1FIFOCON1, s_fifocon1 | (1u << 8));  // UINC: FIFO weiterschieben
-            if (esp_timer_get_time() - slice_t0 >= RX_SLICE_US) { s_rx_more = true; break; }
+            if (esp_timer_get_time() - slice_t0 >= budget_us) break;
+            continue;
         }
-        s_rx_busy_us += (uint32_t)(esp_timer_get_time() - slice_t0);   // Diagnose: Lesezeit je Sekunde
+
+        // 15.12.2026: Nur so viel lesen, wie der Frame hat. Erst Header + 8 Byte (Classic komplett,
+        // 20 Byte in EINEM Transfer statt immer 76 Byte in zwei), Rest nur bei FD-Frames > 8 Byte.
+        // RAM-Zugriffe bleiben 4-Byte-ausgerichtet (ua, RX_HDR und die Laengen sind Vielfache von 4).
+        uint8_t obj[RX_HDR + 64];                        // Header (8 bzw. 12 mit Zeitstempel) + max 64 Daten
+        reg_read_buf(RAM_START + ua, obj, RX_HDR + 8);
+
+        uint32_t r0 = obj[0] | (obj[1] << 8) | (obj[2] << 16) | ((uint32_t)obj[3] << 24);
+        uint32_t r1 = obj[4] | (obj[5] << 8) | (obj[6] << 16) | ((uint32_t)obj[7] << 24);
+
+        can_trace_t e;
+        bool ide = (r1 >> 4) & 1;                        // Extended?
+        e.ext = ide;
+        e.fd  = (r1 >> 7) & 1;                           // FDF
+        e.len = dlc2len(r1 & 0x0F);
+        if (e.len > 64) e.len = 64;
+        if (e.len > 8) {
+            size_t rest = ((e.len + 3u) & ~3u) - 8;      // auf 4 Byte aufgerundet, max 56 -> ein Transfer
+            reg_read_buf(RAM_START + ua + RX_HDR + 8, obj + RX_HDR + 8, rest);
+        }
+        if (ide) {
+            uint32_t sid = r0 & 0x7FF;
+            uint32_t eid = (r0 >> 11) & 0x3FFFF;
+            e.id = (sid << 18) | eid;                    // 29-bit
+        } else {
+            e.id = r0 & 0x7FF;                           // 11-bit
+        }
+#if CT_HW_TS
+        // 3. Wort = TBC-Stand am Frame-Anfang (SOF), vom Chip beim Empfang gesetzt
+        uint32_t r2 = obj[8] | (obj[9] << 8) | (obj[10] << 16) | ((uint32_t)obj[11] << 24);
+        e.ts_us = ts_frame(r2);
+#else
+        e.ts_us = esp_timer_get_time();                  // Software: Zeit beim Auslesen
+#endif
+        memcpy(e.data, obj + RX_HDR, e.len);             // Daten hinter dem Header
+        // 10.12.2026: Verluste am naechsten DURCHGEKOMMENEN Frame markieren (-> "# VERLUST:" im Trace)
+        e.lost_hw = s_mark_hw;
+        e.lost_q  = s_lost_q;
+        e.mode_ev    = s_mode_ev;                        // 15.12.2026: Umschaltung Aktiv-Modus ("# MODE:")
+        e.mode_multi = s_mode_multi;
+
+        if (xQueueSend(g_can_rx_q, &e, 0) != pdTRUE) {
+            g_can_drops++;
+            if (s_lost_q < 0xFFFF) s_lost_q++;           // Markierungen bleiben fuer den naechsten Frame
+        } else {
+            s_mark_hw = false;
+            s_lost_q  = 0;
+            s_mode_ev = CT_MODE_EV_NONE;
+            s_mode_multi = false;
+        }
+        taskENTER_CRITICAL(&s_cnt_mux);
+        s_rx_count++;
+        taskEXIT_CRITICAL(&s_cnt_mux);
+
+        reg_write32(REG_C1FIFOCON1, s_fifocon1 | (1u << 8));  // UINC: FIFO weiterschieben
+        if (esp_timer_get_time() - slice_t0 >= budget_us) break;
     }
+    s_rx_busy_us += (uint32_t)(esp_timer_get_time() - slice_t0);   // Diagnose: Lesezeit je Sekunde
+    return empty;
 }
 
 // Diagnose: 1x/s empfangene Frames + Fehlerzaehler
@@ -783,7 +1060,8 @@ void can_tracer_start(void)
     g_can_rx_q = xQueueCreate(RX_QUEUE_LEN, sizeof(can_trace_t));
     s_spi_mtx  = xSemaphoreCreateMutex();
     s_int_sem  = xSemaphoreCreateBinary();
-    configASSERT(g_can_rx_q && s_spi_mtx && s_int_sem);
+    s_dlog_q   = xQueueCreate(DLOG_N, sizeof(dlog_t));
+    configASSERT(g_can_rx_q && s_spi_mtx && s_int_sem && s_dlog_q);
 
     // Startkanal/-profil aus TRACER.CFG (Standard CAN_0 / Profil 1); die Pins des anderen Kanals bleiben
     // unberuehrt (Chip nach Power-on im Config-Mode)
@@ -799,6 +1077,7 @@ void can_tracer_start(void)
     // Der Task schlaeft fast immer und leert je Aufwachen nur wenige Frames -> andere Tasks kaum betroffen.
     xTaskCreatePinnedToCore(rx_task,   "mcp_rx",   4096, NULL, configMAX_PRIORITIES - 1, NULL, 1);
     xTaskCreatePinnedToCore(diag_task, "mcp_diag", 4096, NULL, 3, NULL, 0);   // 4096: + MEM-Zeile
+    xTaskCreatePinnedToCore(dlog_task, "mcp_log",  3072, NULL, 2, NULL, 0);   // Logzeilen aus mcp_rx (dlog)
 
     ESP_LOGI(TAG, "MCP2518FD listen-only gestartet, CAN_%d, Profil %s (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d)",
              s_ch, can_cfg_profile(s_profile)->name, s_pins[s_ch].sclk, s_pins[s_ch].mosi, s_pins[s_ch].miso,
@@ -818,8 +1097,21 @@ void can_tracer_set_profile(can_profile_t p)
     if (p < CAN_PROFILE_COUNT) s_req_profile = (int)p;      // rx_task setzt es um
 }
 
-void can_tracer_set_active(bool on) { s_req_active = on ? 1 : 0; }   // rx_task setzt es um
-bool can_tracer_get_active(void)    { return s_active; }
+void can_tracer_set_active(bool on)
+{
+    s_req_active = on ? 1 : 0;                       // rx_task setzt es um
+#if CT_FLOOD_TEST
+    s_ft_start = on;                                 // Reihenfolge: erst Anforderung, dann Test (ft_tick)
+    s_ft_armed = on;
+#endif
+}
+bool can_tracer_get_active(void)
+{
+#if CT_FLOOD_TEST
+    if (s_ft_armed) return true;                     // Test laeuft: Knopf "an", Kanal/Profil gesperrt, auch in Aus-Phasen
+#endif
+    return s_active;
+}
 void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail) { *ok = s_nm_ok; *fail = s_nm_fail; }
 
 void can_tracer_get_diag(can_diag_t *d)
