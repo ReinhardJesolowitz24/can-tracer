@@ -18,6 +18,8 @@ Matching:
   switch (the controller is re-initialised for a few ms; a single ECU without ACK repeats its frame or goes
   silent until the tracer ACKs again). It is listed separately, not counted as a loss. The seconds around a
   switch are left out of the frames-per-second count (the ECU timing shifts across the second boundary).
+  While active mode is OFF there is no expected rate (without ACK the sender floods or goes silent): these
+  seconds are left out of the frames-per-second count and out of the median rate.
 Also: cycle of the loss test firmware (can_vt.h, 60 s: SD at 10 s, queue at 30 s, FIFO at 45 s) ->
 markers outside these phases are reported as "not injected" (real losses, not an error).
 
@@ -65,7 +67,7 @@ def check(path):
     ts = []                         # time of each data line
     marks = collections.defaultdict(list)   # data line index -> [(kind, N, A, B)]
     unknown = []
-    modes = set()                   # data line index directly after a "# MODE:" line
+    modes = {}                      # data line index directly after a "# MODE:" line -> 'on' / 'off'
     time_added = 0
     end = None
     aborted = None
@@ -86,7 +88,7 @@ def check(path):
                 if RE_HW.match(line):
                     marks[i].append(('HW', None, None, None)); continue
                 if line.startswith(MODE):
-                    modes.add(i); continue
+                    modes[i] = 'on' if 'active mode on' in line else 'off'; continue
                 if line.startswith('# FLOOD TEST:'):
                     continue                # measurement line of the flood test firmware (check_trace.py)
                 if line.startswith(('# End:', '# Ende:')):
@@ -121,7 +123,20 @@ def check(path):
     dt = [ts[i] - ts[i - 1] for i in range(1, n)]          # dt[i-1] = spacing before line i
     back = sum(1 for d in dt if d < 0)
     per_s = collections.Counter(int(t) for t in ts)
-    full = [per_s[s] for s in range(int(ts[0]) + 1, int(ts[-1]))]
+    # seconds with active mode OFF (no expected rate). Before the first MODE line the state is the opposite
+    # of that line; without MODE lines nothing is excluded.
+    off_secs = set()
+    if modes:
+        idx = sorted(modes)
+        state = 'off' if modes[idx[0]] == 'on' else 'on'
+        bounds = [0] + idx + [n]
+        for k in range(len(bounds) - 1):
+            a, b = bounds[k], bounds[k + 1]
+            if k > 0:
+                state = modes[a]
+            if state == 'off' and a < b:
+                off_secs.update(range(int(ts[a]), int(ts[b - 1]) + 1))
+    full = [per_s[s] for s in range(int(ts[0]) + 1, int(ts[-1])) if s not in off_secs]
     rate = statistics.median(full) if full else 917
     print(f"Data lines {n}, broken {bad}, backwards {back}, length {ts[-1] - ts[0]:.0f} s, rate (median) {rate}/s")
 
@@ -204,7 +219,7 @@ def check(path):
         if 0 < i < n:
             covered.update(range(int(ts[i - 1]), int(ts[i]) + 1))
     for s in range(int(ts[0]) + 1, int(ts[-1])):
-        if s in covered:
+        if s in covered or s in off_secs:
             continue
         if per_s[s] < rate - 6 and not any(s - 1 <= t <= s + 2 for t in mark_t):
             errors.append(f"second {s}: only {per_s[s]} frames (median {rate}) without marker")
