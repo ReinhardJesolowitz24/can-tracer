@@ -242,6 +242,8 @@ static esp_err_t ids_get(httpd_req_t *req)
 #endif
             out_printf(&o, ",\"fw\":{\"elf\":");
             out_jstr(&o, sha);
+            out_printf(&o, ",\"ver\":");             // 16.12.2026: Version (git describe beim Bauen), wie im Dateikopf
+            out_jstr(&o, ad->version);
             out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"rom_patch\":%s,\"idf\":",
                        CT_SD_STRESS ? "true" : "false", CT_VERLUST_TEST ? "true" : "false",
                        CT_EVT_TEST ? "true" : "false", CT_FLOOD_TEST ? "true" : "false",

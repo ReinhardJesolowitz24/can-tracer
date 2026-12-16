@@ -41,14 +41,16 @@
 // IO46/47/48 sind auf dem P4-Board nicht als SPI nutzbar (board-intern belegt).
 // HAT-Jumper VIOA/VIOB MUESSEN auf 3V3 stehen (P4 nicht 5-V-tolerant; bis 08.12.2026 standen
 // sie auf 5V -> INT_1 hatte 4,7 V).
-// Immer nur EIN Kanal aktiv: Umschalten gibt den SPI-Bus frei und baut ihn auf den Pins des
-// anderen Kanals neu auf -> nie zwei Pinsaetze gleichzeitig getrieben.
-typedef struct { int sclk, mosi, miso, cs, irq; } ch_pins_t;
+// 16.12.2026: Jeder Kanal hat seinen eigenen SPI-Host (CAN_0 = SPI2, CAN_1 = SPI3), Vorbereitung fuer den
+// Zweikanalbetrieb. Ein Kanal wird beim ersten Waehlen angeschlossen und bleibt es dann; die Pins eines nie
+// gewaehlten Kanals bleiben unberuehrt (wer nur CAN_0 verdrahtet, merkt nichts). Weiterhin empfaengt nur EIN
+// Kanal: der andere Chip steht nach Reset im Configuration-Mode (kein ACK, keine Interrupts).
+// Bis 16.12.2026 teilten sich beide Kanaele SPI2; beim Umschalten wurde der Bus abgebaut und neu aufgebaut.
+typedef struct { int sclk, mosi, miso, cs, irq; spi_host_device_t host; } ch_pins_t;
 static const ch_pins_t s_pins[CAN_CH_COUNT] = {
-    { .sclk = 51, .mosi = 52, .miso = 50, .cs = 49, .irq = 34 },  // CAN_0 (INT0: 07.12.2026 auf HW verifiziert)
-    { .sclk = 28, .mosi = 29, .miso = 30, .cs = 31, .irq =  5 },  // CAN_1 (08.12.2026 verdrahtet, linke Board-Leiste)
+    { .sclk = 51, .mosi = 52, .miso = 50, .cs = 49, .irq = 34, .host = SPI2_HOST },  // CAN_0 (INT0: 07.12.2026 auf HW verifiziert)
+    { .sclk = 28, .mosi = 29, .miso = 30, .cs = 31, .irq =  5, .host = SPI3_HOST },  // CAN_1 (08.12.2026 verdrahtet, linke Board-Leiste)
 };
-#define SPI_HOST_ID   SPI2_HOST   // heute fuer beide Kanaele (nacheinander); Zweikanalbetrieb: CAN_1 auf SPI3
 #define SPI_CLK_HZ    (10 * 1000 * 1000)   // 10 MHz (HAT erlaubt bis 20)
 #define RX_QUEUE_LEN  256
 #define RX_POLL_MS    2         // Sicherheitsnetz, falls INT nicht ankommt
@@ -125,14 +127,15 @@ static const ch_pins_t s_pins[CAN_CH_COUNT] = {
 #define SPI_MAX_DATA   60                     // Nutzdaten je Transfer (2 Byte Befehl, Vielfaches von 4 fuer RAM)
 
 // ---------- Zustand je Kanal (16.12.2026) ----------
-// Alles, was zu EINEM MCP2518FD gehoert. Heute ist genau ein Kanal aktiv (s_c), der andere ruht (Bus
-// abgebaut, spi == NULL). Wer was schreibt, steht wie bisher dabei; "rx_task" = nur der Empfangs-Task.
+// Alles, was zu EINEM MCP2518FD gehoert. Heute ist genau ein Kanal aktiv (s_c), der andere ruht (Chip im
+// Configuration-Mode, bzw. noch nie angeschlossen: spi == NULL). Wer was schreibt, steht wie bisher dabei;
+// "rx_task" = nur der Empfangs-Task.
 typedef struct {
     int                    idx;            // 0 = CAN_0, 1 = CAN_1
     const ch_pins_t       *pins;
     spi_host_device_t      host;
-    spi_device_handle_t    spi;            // NULL = SPI-Bus dieses Kanals nicht aufgebaut
-    SemaphoreHandle_t      spi_mtx;        // schuetzt spi + tx/rx; heute fuer beide Kanaele derselbe (ein SPI-Host)
+    spi_device_handle_t    spi;            // NULL = SPI-Bus dieses Kanals (noch) nicht aufgebaut
+    SemaphoreHandle_t      spi_mtx;        // schuetzt spi + tx/rx dieses Kanals (eigener SPI-Host je Kanal)
     SemaphoreHandle_t      int_sem;        // INT-Pin dieses Chips -> rx_task
     volatile uint32_t      isr_hits;       // Diagnose: kommt INT ueberhaupt an?
     volatile bool          ok;             // Init-/SPI-Pruefung bestanden
@@ -202,8 +205,7 @@ QueueHandle_t     g_can_rx_q   = NULL;
 volatile uint32_t g_can_drops  = 0;   // Queue zum UI voll
 volatile uint32_t g_can_hw_ovf = 0;   // Chip-FIFO uebergelaufen (Ereignisse, >=1 Frame verloren)
 
-static SemaphoreHandle_t   s_spi_mtx;                 // ein SPI-Host -> ein Mutex (in mcp_ch_t.spi_mtx eingetragen)
-static portMUX_TYPE        s_cnt_mux  = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE       s_cnt_mux  = portMUX_INITIALIZER_UNLOCKED;
 #define RX_SLICE_US 5000                              // max. am Stueck in der Lese-Schleife, danach Anforderungen pruefen und sofort weiter
 static bool rx_read_fifo(mcp_ch_t *c, int64_t budget_us);   // Lese-Schleife (unten bei rx_task)
 
@@ -294,8 +296,7 @@ static uint32_t            s_ft_cycles  = 0;      // nur rx_task: Anzahl "Aktiv 
 #endif
 
 // ---------- SPI-Primitive ----------
-// 16.12.2026: spi == NULL (Bus des Kanals gerade abgebaut, z.B. diag_task liest waehrend eines Kanalwechsels
-// noch den alten Kanal) -> kein Zugriff, Lesen liefert 0.
+// 16.12.2026: spi == NULL (Bus des Kanals noch nicht aufgebaut) -> kein Zugriff, Lesen liefert 0.
 static void reg_write32(mcp_ch_t *c, uint16_t addr, uint32_t val)
 {
     uint16_t cmd = CMD_WRITE | (addr & 0x0FFF);
@@ -701,11 +702,12 @@ static bool mcp_init(mcp_ch_t *c)
     return ok;
 }
 
-// ---------- SPI-Bus + INT auf die Pins eines Kanals legen / wieder freigeben ----------
+// ---------- SPI-Bus + INT eines Kanals aufbauen (einmal, beim ersten Waehlen; danach bleibt er) ----------
 static void IRAM_ATTR int_isr(void *arg);
 
 static void bus_attach(mcp_ch_t *c)
 {
+    if (c->spi) return;                                // schon angeschlossen
     const ch_pins_t *p = c->pins;
     spi_bus_config_t bus = {
         .sclk_io_num = p->sclk, .mosi_io_num = p->mosi, .miso_io_num = p->miso,
@@ -716,7 +718,8 @@ static void bus_attach(mcp_ch_t *c)
     spi_device_interface_config_t dev = {
         .clock_speed_hz = SPI_CLK_HZ, .mode = 0, .spics_io_num = p->cs, .queue_size = 4,
     };
-    ESP_ERROR_CHECK(spi_bus_add_device(c->host, &dev, &c->spi));
+    spi_device_handle_t h;
+    ESP_ERROR_CHECK(spi_bus_add_device(c->host, &dev, &h));
 
     gpio_config_t io = {
         .pin_bit_mask = 1ULL << p->irq, .mode = GPIO_MODE_INPUT,
@@ -724,18 +727,9 @@ static void bus_attach(mcp_ch_t *c)
     };
     gpio_config(&io);
     gpio_isr_handler_add(p->irq, int_isr, c);
-}
-
-static void bus_detach(mcp_ch_t *c)
-{
-    const ch_pins_t *p = c->pins;
-    gpio_isr_handler_remove(p->irq);
-    ESP_ERROR_CHECK(spi_bus_remove_device(c->spi));
-    c->spi = NULL;
-    ESP_ERROR_CHECK(spi_bus_free(c->host));
-    // Pins ausdruecklich freigeben: GPIO-Funktion, Ausgang aus, Pull-up an (CS bleibt high = abgewaehlt)
-    gpio_reset_pin(p->sclk); gpio_reset_pin(p->mosi); gpio_reset_pin(p->miso);
-    gpio_reset_pin(p->cs);   gpio_reset_pin(p->irq);
+    xSemaphoreTake(c->spi_mtx, portMAX_DELAY);
+    c->spi = h;                                        // ab jetzt duerfen die SPI-Primitive zugreifen
+    xSemaphoreGive(c->spi_mtx);
 }
 
 // Kanalwechsel im laufenden Betrieb (aus rx_task; im Aktiv-Modus gesperrt)
@@ -745,9 +739,8 @@ static void mcp_switch_channel(int ch)
     if (n == o) return;
     rx_read_fifo(o, RX_SWITCH_DRAIN_US);               // 15.12.2026: Rest des alten Kanals noch abholen (kein Vermerk:
                                                        // ein Rest gehoert zum alten Bus, nicht vor den ersten neuen Frame)
-    mcp_reset(o);                                      // alter Chip -> Config-Mode, INT aus, kein Busverkehr
-    xSemaphoreTake(s_spi_mtx, portMAX_DELAY);          // diag_task darf waehrenddessen nicht zugreifen
-    bus_detach(o);
+    mcp_reset(o);                                      // alter Chip -> Config-Mode, INT aus, kein Busverkehr (Bus bleibt)
+    o->ok = false;
     n->ok = false;
     // 16.12.2026: Was bisher in gemeinsamen Variablen stand, geht auf den neuen Kanal ueber, damit sich nichts
     // aendert: das Profil, noch keinem Frame mitgegebene Verlust-/MODE-Markierungen (sonst stimmte die
@@ -761,9 +754,8 @@ static void mcp_switch_channel(int ch)
 #if CT_HW_TS
     if (n->ts_last < o->ts_last) n->ts_last = o->ts_last;
 #endif
-    bus_attach(n);
+    bus_attach(n);                                     // nur beim ersten Waehlen dieses Kanals
     s_c = n;
-    xSemaphoreGive(s_spi_mtx);
     xSemaphoreTake(n->int_sem, 0);                     // evtl. veraltete INT-Meldung verwerfen
     n->ok = mcp_init(n);
     ESP_LOGW(TAG, "Kanal aktiv: CAN_%d (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d), Profil %s, %s",
@@ -1127,9 +1119,8 @@ static void diag_task(void *arg)
 void can_tracer_start(void)
 {
     g_can_rx_q = xQueueCreate(RX_QUEUE_LEN, sizeof(can_trace_t));
-    s_spi_mtx  = xSemaphoreCreateMutex();
     s_dlog_q   = xQueueCreate(DLOG_N, sizeof(dlog_t));
-    configASSERT(g_can_rx_q && s_spi_mtx && s_dlog_q);
+    configASSERT(g_can_rx_q && s_dlog_q);
 
     // Kanal-Strukturen: beide Kanaele bekommen ihren Zustand, aufgebaut wird nur der Startkanal
     can_profile_t prof = (can_profile_t)can_cfg_general()->start_profile;
@@ -1137,10 +1128,11 @@ void can_tracer_start(void)
         mcp_ch_t *c = &s_chs[i];
         c->idx     = i;
         c->pins    = &s_pins[i];
-        c->host    = SPI_HOST_ID;
+        c->host    = s_pins[i].host;
         c->spi     = NULL;
-        c->spi_mtx = s_spi_mtx;
+        c->spi_mtx = xSemaphoreCreateMutex();
         c->int_sem = xSemaphoreCreateBinary();
+        configASSERT(c->spi_mtx);
         c->profile = prof;
         c->mode_ev = CT_MODE_EV_NONE;
         c->last_drain_ok = true;

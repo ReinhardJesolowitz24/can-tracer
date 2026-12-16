@@ -3,6 +3,7 @@
 #include "sdkconfig.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_app_desc.h"
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -113,6 +114,20 @@ int can_fmt_lost(char *buf, size_t size, uint32_t lost_q, bool lost_hw)
                       "gap within the next 28 lines (FIFO depth)\n");
     if (M > (int)size - 1) M = (int)size - 1;              // (nicht erreichbar, max. ~170 Zeichen)
     return M;
+}
+
+// 16.12.2026: Firmware-Angabe fuer die Dateikoepfe: Version (git describe beim Bauen, z.B. "v0.1.3" oder
+// "v0.1.3-2-gb581dc0", "-dirty" = mit nicht eingecheckten Aenderungen) + Anfang der ELF-SHA-256 (eindeutig,
+// gleich /api/ids fw.elf). Einmal gebildet, danach unveraenderlich.
+const char *can_fw_desc(void)
+{
+    static char s[80];
+    if (!s[0]) {
+        char elf[10];
+        esp_app_get_elf_sha256(elf, sizeof(elf));           // 9 Hex-Zeichen + Nullbyte
+        snprintf(s, sizeof(s), "firmware %s (ELF %s)", esp_app_get_description()->version, elf);
+    }
+    return s;
 }
 
 int can_fmt_mode(char *buf, size_t size, uint8_t mode_ev, bool multi)

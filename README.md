@@ -340,12 +340,12 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
 - `time_s`: seconds since start-up, hardware timestamp of the start of frame (MCP2518FD).
 - `id`: hex, 3 digits for 11 bit; 8 digits with prefix `x` for 29 bit.
 - `fmt`: `STD` (Classic CAN) or `FD`.
-- Lines starting with `#` are comments: file header with channel (`CAN_0`/`CAN_1`), profile, bus parameters,
-  DBC file name and CRC32, wall-clock time (if NTP is available), loss markers, active mode switches and the
-  closing line of a recording:
+- Lines starting with `#` are comments: file header with channel (`CAN_0`/`CAN_1`), firmware version,
+  profile, bus parameters, DBC file name and CRC32, wall-clock time (if NTP is available), loss markers,
+  active mode switches and the closing line of a recording:
 
 ```
-# Start time 2026-12-14 10:00:00.000 CET (NTP) at time_s=12.709730, timestamps hardware (MCP2518FD, start of frame), channel CAN_1, Profile ...
+# Start time 2026-12-14 10:00:00.000 CET (NTP) at time_s=12.709730, timestamps hardware (MCP2518FD, start of frame), channel CAN_1, firmware v0.1.4 (ELF 1a2b3c4d5), Profile ...
 # Time 2026-12-14 10:00:02.634 CET (NTP) at time_s=15.343563            (only if NTP arrived after the start)
 # LOSS: 40 frames dropped directly before this line (receive queue full)
 # LOSS: 60 lines dropped (SD buffer full), time_s=71.000000 to 71.064340
@@ -363,6 +363,10 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
   off goes directly from normal to listen-only mode (allowed by the MCP25XXFD Family Reference Manual,
   DS20005678, section 2.1): the controller keeps its receive FIFO and keeps receiving. Only if that fails
   does it fall back to the configuration mode, and the line then reads like the one for switching on.
+  The firmware version in the header is the `git describe` result at build time (`v0.1.4` for a release,
+  e.g. `v0.1.4-3-g1a2b3c4` for a build between releases, `-dirty` if the source had uncommitted changes),
+  followed by the start of the SHA-256 of the ELF file, which identifies the exact build (same value as
+  `fw.elf` in `/api/ids`). Firmware up to v0.1.3 writes no version.
   Firmware before 14.12.2026 wrote these lines in German (and without the channel); the check tools read both.
 
 ## Wi-Fi and web page
@@ -374,7 +378,7 @@ no CAN transmission, no switching, no deleting.
 | URL | Content |
 |---|---|
 | `/` | web page: live messages, decoded signals, list of recordings |
-| `/api/ids` | JSON: message list with rates, status, configuration summary |
+| `/api/ids` | JSON: message list with rates, status, configuration summary, firmware (`fw.ver`, `fw.elf`) |
 | `/api/frame?id=…&ext=0\|1` | JSON: last frame of one message (decoded if a DBC is loaded) |
 | `/api/logs` | JSON: files on the SD card |
 | `/log/<name>` | download of a recording (blocked while REC is running) |

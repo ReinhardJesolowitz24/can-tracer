@@ -41,3 +41,7 @@ int  can_fmt_lost(char *buf, size_t size, uint32_t lost_q, bool lost_hw);
 // 15.12.2026: "# MODE:"-Zeile, wenn der Aktiv-Modus seit dem vorigen Frame umgeschaltet wurde (mode_ev/mode_multi
 // aus can_trace_t). Gemeinsam fuer REC- und EVT-Dateien. buf >= 200 B. Rueckgabe = Laenge (0 = kein Wechsel).
 int  can_fmt_mode(char *buf, size_t size, uint8_t mode_ev, bool multi);
+
+// 16.12.2026: "firmware v0.1.3-2-gb581dc0 (ELF 0ccce8e15)" fuer REC- und EVT-Dateikoepfe (Rueckverfolgbarkeit:
+// mit welcher Software wurde gemessen). Statischer Text, max. ~70 Zeichen.
+const char *can_fw_desc(void);

@@ -32,6 +32,7 @@ import collections
 
 GAP = 0.020             # s
 FIFO_DEPTH = 28
+MODE_SETTLE_S = 0.050   # s after an active mode switch: sender may still be resuming its schedule
 # English (from 14.12.2026) | German (before)
 RE_Q = re.compile(r'# (?:LOSS: (\d+) frames dropped directly before this line'
                   r'|VERLUST: (\d+) Frames direkt vor dieser Zeile)')
@@ -214,10 +215,14 @@ def check(path):
     covered = set()
     for i in explained:
         covered.update(range(int(ts[i - 1]), int(ts[i]) + 1))
-    # around an active mode switch the ECU timing shifts (frames move across the second boundary)
+    # around an active mode switch the ECU timing shifts (frames move across the second boundary).
+    # After a flood ends (active mode on again) a sender may need a few ms to resume its schedule and skip
+    # one cycle; if the switch is just before a second boundary, that shortfall lands in the next second
+    # (flood test 16.12.2026: switch 0.7 ms before the boundary, one 10 ms burst = 9 frames missing,
+    # although the controller had already received the next frame) -> MODE_SETTLE_S after the switch.
     for i in modes:
         if 0 < i < n:
-            covered.update(range(int(ts[i - 1]), int(ts[i]) + 1))
+            covered.update(range(int(ts[i - 1]), int(ts[i] + MODE_SETTLE_S) + 1))
     for s in range(int(ts[0]) + 1, int(ts[-1])):
         if s in covered or s in off_secs:
             continue

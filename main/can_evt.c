@@ -266,10 +266,10 @@ static bool open_file(void)
     static char hdr[640];                            // static: logger_task-Stack schonen (nur diese Task)
     int n = snprintf(hdr, sizeof(hdr),
                      "# Event %s%s.%s > %g %s (armed below %g %s): trigger t=%.6f s, value %s, window -%d s/+%d s"
-                     ", time %s (%s), timestamps %s, channel %s, %s\n",
+                     ", time %s (%s), timestamps %s, channel %s, %s, %s\n",
                      s_trig_auto ? "[EVT TEST auto] " : "", s_msg->name, s_sig->name, s_above, s_sig->unit, s_below, s_sig->unit,
                      s_trig_ts / 1e6, val, s_pre_s, s_post_s, uhr, q ? q : "no NTP", can_tracer_ts_desc(),
-                     s_ch_desc, s_prof_desc);
+                     s_ch_desc, can_fw_desc(), s_prof_desc);   // 16.12.2026: + Firmware-Angabe
     if (n < 0) n = 0;
     if (n > (int)sizeof(hdr) - 2) { n = sizeof(hdr) - 2; hdr[n++] = '\n'; }   // (gekuerzt, Zeile bleibt ganz)
     static const char kopf[] = "time_s;id;fmt;dlc;data\n";

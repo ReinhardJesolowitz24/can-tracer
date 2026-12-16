@@ -528,19 +528,20 @@ static bool log_open_next(void)
     int64_t now_us = esp_timer_get_time();
     char uhr[40];
     const char *q = can_time_format(now_us, uhr, sizeof(uhr));
-    static char hdr[448];                             // static: nur logger_task
+    static char hdr[544];                             // static: nur logger_task (16.12.2026: +96 fuer Firmware-Angabe)
     // ohne Gleitkomma-printf (logger_task-Stack ist knapp bemessen)
     // 10.12.2026: Art der Zeitstempel in derselben Kommentarzeile (Pruefwerkzeuge erwarten EINE Kopfzeile)
     // 11.12.2026: + Profil/Busparameter/DBC (CRC32) - vorformatiert in can_cfg (Rueckverfolgbarkeit)
     // 14.12.2026: Kommentarzeilen englisch (Pruefwerkzeuge lesen alte deutsche und neue englische Zeilen)
     // 14.12.2026: + Kanal (CAN_0/CAN_1) - waehrend REC gesperrt, gilt also fuer die ganze Datei
+    // 16.12.2026: + Firmware-Version und ELF-Kennung (can_fw_desc)
     int hlen = snprintf(hdr, sizeof(hdr), "# %sStart time %s (%s) at time_s=%lld.%06lld, timestamps %s, "
-                        "channel %s, %s\n"
+                        "channel %s, %s, %s\n"
                         "time_s;id;fmt;dlc;data\n",
                         CT_SD_STRESS ? "SD STRESS TEST " : CT_VERLUST_TEST ? "LOSS TEST " :
                         CT_EVT_TEST ? "EVT TEST " : CT_FLOOD_TEST ? "FLOOD TEST " : "", uhr,
                         q ? q : "no NTP", (long long)(now_us / 1000000), (long long)(now_us % 1000000),
-                        can_tracer_ts_desc(), can_tracer_channel_desc(),
+                        can_tracer_ts_desc(), can_tracer_channel_desc(), can_fw_desc(),
                         can_cfg_profile(can_tracer_get_profile())->desc);
     if (hlen < 0) hlen = 0;
     if (hlen > (int)sizeof(hdr) - 1) hlen = sizeof(hdr) - 1;
