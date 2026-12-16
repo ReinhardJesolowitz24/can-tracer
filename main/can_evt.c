@@ -15,6 +15,7 @@
 #include "can_time.h"
 #include "can_sdw.h"              // 10.12.2026: gemeinsamer ausgerichteter SD-Schreibweg + Zeilenformat
 #include "can_evt_test.h"         // 11.12.2026: nur EVT-Testfirmware (CT_EVT_TEST), sonst leer
+#include "can_tracer.h"           // 16.12.2026: CT_DUAL_TEST (Kennung im Kopf)
 #include "esp_random.h"
 #include "bsp/esp-bsp.h"
 #include "freertos/FreeRTOS.h"
@@ -265,8 +266,9 @@ static bool open_file(void)
     const char *q = can_time_format(s_trig_ts, uhr, sizeof(uhr));
     static char hdr[640];                            // static: logger_task-Stack schonen (nur diese Task)
     int n = snprintf(hdr, sizeof(hdr),
-                     "# Event %s%s.%s > %g %s (armed below %g %s): trigger t=%.6f s, value %s, window -%d s/+%d s"
+                     "# Event %s%s%s.%s > %g %s (armed below %g %s): trigger t=%.6f s, value %s, window -%d s/+%d s"
                      ", time %s (%s), timestamps %s, channel %s, %s, %s\n",
+                     CT_DUAL_TEST ? "[DUAL TEST] " : "",          // 16.12.2026: Zweikanal-Testfirmware
                      s_trig_auto ? "[EVT TEST auto] " : "", s_msg->name, s_sig->name, s_above, s_sig->unit, s_below, s_sig->unit,
                      s_trig_ts / 1e6, val, s_pre_s, s_post_s, uhr, q ? q : "no NTP", can_tracer_ts_desc(),
                      s_ch_desc, can_fw_desc(), s_prof_desc);   // 16.12.2026: + Firmware-Angabe

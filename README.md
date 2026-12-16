@@ -378,10 +378,17 @@ no CAN transmission, no switching, no deleting.
 | URL | Content |
 |---|---|
 | `/` | web page: live messages, decoded signals, list of recordings |
-| `/api/ids` | JSON: message list with rates, status, configuration summary, firmware (`fw.ver`, `fw.elf`) |
+| `/api/ids` | JSON: message list with rates, status, configuration summary, firmware (`fw.ver`, `fw.elf`), receive diagnostics (`rd`, see below) |
 | `/api/frame?id=…&ext=0\|1` | JSON: last frame of one message (decoded if a DBC is loaded) |
 | `/api/logs` | JSON: files on the SD card |
 | `/log/<name>` | download of a recording (blocked while REC is running) |
+
+`rd` describes how the receive task reads the CAN controller: it fetches all frames that one status
+read of the MCP2518FD reports as waiting (`batch`: enabled; `sta`: number of status reads since start,
+compare with the frame counter). Because the FIFO index in that status can be wrong (MCP2518FD
+errata, DS80000789), every further frame of such a batch must carry a newer hardware timestamp than its
+predecessor; an older object is not used and not released (`stale` counts these cases). `ci_bad`
+counts inconsistent status reads; both fall back to reading one frame at a time.
 
 ## Prebuilt firmware (no ESP-IDF needed)
 
@@ -418,16 +425,26 @@ pinned on purpose (Waveshare BSP 2.0.0, esp_lvgl_port < 2.9, esp_hosted 1.4.7 ma
 firmware of the ESP32-C6).
 
 The build directory name selects a test variant (see `main/CMakeLists.txt`): `build` is the normal
-firmware; `build_sdt`, `build_vt`, `build_evt`, `build_flood`, `build_swts`, `build_dbct` are test
-builds (SD stress test, loss test, event test, bus flood test, software timestamps, DBC parser
-comparison).
+firmware; `build_sdt`, `build_vt`, `build_evt`, `build_flood`, `build_swts`, `build_dbct`,
+`build_dual`, `build_flood_dual` are test builds (SD stress test, loss test, event test, bus flood test,
+software timestamps, DBC parser comparison, dual-channel receive test, bus flood test with dual-channel
+receive).
+
+The **dual-channel receive test** (`build_dual`, `build_flood_dual`) prepares recording both HAT channels
+at the same time. The selected channel records as usual; the other MCP2518FD receives in listen-only
+mode and its frames are only counted, not recorded. With both channels on the same bus, both counters
+must match (plus the keep-alive frames the active channel sends, which only the other chip receives).
+The counter is shown in `/api/ids` as `dual`, recordings are marked `DUAL TEST` in the header, and
+channel switching is blocked.
 
 The **bus flood test** (`build_flood`) is meant as a regression test before a release. On a bench where
 the tracer is the only node besides the ECU that acknowledges frames, switch the active mode on: the
 test firmware then switches it off for 0.3–4 s and on again for 4–10 s at random. While it is off, the
-ECU repeats the frame it was sending because nobody acknowledges it (~3600–6100 frames/s at
+ECU repeats the frame it was sending because nobody acknowledges it (~3600–6850 frames/s at
 500 kbit/s, depending on the frame length). Record with REC and check the file with the tools below:
-every loss must be marked, and floods up to ~5100 frames/s should be recorded without loss. Every
+every loss must be marked. On the test bench all floods (up to ~6850 frames/s) were recorded without
+loss; with `build_flood_dual` (reading both chips) floods up to ~4600 frames/s, faster ones with marked
+losses. Every
 switch appears as a `# MODE:` line; pauses directly before such a line are the ECU going silent without
 acknowledgement and are not counted as losses by `check_losses.py`. The test firmware adds a measurement
 line per switch (numbers only), summarised by `check_trace.py`:

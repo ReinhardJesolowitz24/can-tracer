@@ -202,10 +202,17 @@ static esp_err_t ids_get(httpd_req_t *req)
                        ",\"rec\":%u,\"tec\":%u,\"flags\":%u,\"ch_ok\":%s,\"nm_ok\":%" PRIu32 ",\"nm_fail\":%" PRIu32 "}",
                    d.rx, g_can_drops, g_can_hw_ovf, d.isr, d.rec, d.tec, d.flags, d.ch_ok ? "true" : "false",
                    nm_ok, nm_fail);
+        // 16.12.2026: Statusabfragen des Empfangs (Frames je Abfrage aus Differenzen von rx und sta)
+        out_printf(&o, ",\"rd\":{\"batch\":%s,\"sta\":%" PRIu32 ",\"ci_bad\":%" PRIu32 ",\"stale\":%" PRIu32 "}",
+                   d.batch_ok ? "true" : "false", d.sta_reads, d.ci_bad, d.stale);
         // 10.12.2026: Hardware-Zeitstempel (Abgleich-Abweichung, Neuabgleiche, Ersatz-/Rueckwaerts-Faelle)
         out_printf(&o, ",\"ts\":{\"hw\":%s,\"err_us\":%" PRId32 ",\"resync\":%" PRIu32 ",\"fallback\":%" PRIu32
                        ",\"back\":%" PRIu32 ",\"torn\":%" PRIu32 "}", d.ts_hw ? "true" : "false", d.ts_err_us,
                    d.ts_resync, d.ts_fallback, d.ts_back, d.ts_torn);
+        // 16.12.2026 Zweikanal-Test: mitlesender Chip (nur Testfirmware build_dual / build_flood_dual)
+        if (d.dual)
+            out_printf(&o, ",\"dual\":{\"ch\":%u,\"ok\":%s,\"rx\":%" PRIu64 ",\"hw_ovf\":%" PRIu32 ",\"ts_err_us\":%" PRId32 "}",
+                       d.ch2, d.ok2 ? "true" : "false", d.rx2, d.ovf2, d.ts_err2_us);
         can_log_stats_t ls; can_log_get_stats(&ls);
         out_printf(&o, ",\"log\":{\"lines\":%" PRIu64 ",\"drops\":%" PRIu32 ",\"wr_err\":%" PRIu32
                        ",\"max_wr_ms\":%" PRIu32 ",\"max_wr_at_s\":%" PRIu32
@@ -244,10 +251,10 @@ static esp_err_t ids_get(httpd_req_t *req)
             out_jstr(&o, sha);
             out_printf(&o, ",\"ver\":");             // 16.12.2026: Version (git describe beim Bauen), wie im Dateikopf
             out_jstr(&o, ad->version);
-            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"rom_patch\":%s,\"idf\":",
+            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"dt\":%s,\"rom_patch\":%s,\"idf\":",
                        CT_SD_STRESS ? "true" : "false", CT_VERLUST_TEST ? "true" : "false",
                        CT_EVT_TEST ? "true" : "false", CT_FLOOD_TEST ? "true" : "false",
-                       rom_patch ? "true" : "false");
+                       CT_DUAL_TEST ? "true" : "false", rom_patch ? "true" : "false");
             out_jstr(&o, ad->idf_ver);
             out_printf(&o, ",\"build\":");
             char bt[40];

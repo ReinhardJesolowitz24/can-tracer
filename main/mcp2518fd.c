@@ -7,6 +7,12 @@
 //  2026-12-11: Profile (Bit-Timing, Keep-Alive) aus der SD-Konfiguration (can_cfg.h) statt fest im Code.
 //  2026-12-16: Zustand je Chip in einer Kanal-Struktur (mcp_ch_t) statt in Einzelvariablen - Vorbereitung
 //              fuer den Zweikanalbetrieb. Weiterhin ist genau EIN Kanal aktiv (s_c), Verhalten unveraendert.
+//  2026-12-16: Zweikanal-Test (CT_DUAL_TEST): der andere Chip (s_c2) liest im Listen Only mit, Frames nur
+//              gezaehlt. Beide INT-Pins wecken denselben Empfangs-Task (s_rx_wake).
+//  2026-12-16: Schlankerer Lesepfad (Zweikanal-Flut: Empfangs-Task liess can_ingest verhungern): mehrere
+//              Frames je Statusabfrage (rx_avail), UINC als 1-Byte-Schreiben, SPI-Bus dauerhaft belegt,
+//              "leer" ueber den INT-Pegel. Altobjekt-Probe ueber Zeitstempel (Errata FIFOCI, im Flut-Test
+//              2x 26 alte Frames in der Datei).
 //
 //  Fuellt dieselbe g_can_rx_q / can_trace_t wie das TWAI-Backend, damit
 //  can_trace_view.c unveraendert bleibt.
@@ -71,6 +77,9 @@ static const ch_pins_t s_pins[CAN_CH_COUNT] = {
 #define RX_HDR        8         // ID, Flags
 #define RX_FIFO_DEPTH 28        // TXQ 16 + 28 x (8 + 64) = 2032 <= 2048 Byte RAM
 #endif
+// 16.12.2026: Lage von FIFO1 im Chip-RAM (fuer das Lesen mehrerer Frames je Statusabfrage, rx_avail)
+#define RX_OBJ_SIZE   (RX_HDR + 64)   // PLSIZE = 64 Byte
+#define FIFO1_BASE    16              // RAM-Offset von FIFO1: die TXQ (1 Objekt, 16 Byte) liegt davor
 // ---------------------------------------------------------------------------
 
 // MCP2518FD SPI-Instruktionen (4-bit op im oberen Nibble des 16-bit Kommandos)
@@ -136,9 +145,13 @@ typedef struct {
     spi_host_device_t      host;
     spi_device_handle_t    spi;            // NULL = SPI-Bus dieses Kanals (noch) nicht aufgebaut
     SemaphoreHandle_t      spi_mtx;        // schuetzt spi + tx/rx dieses Kanals (eigener SPI-Host je Kanal)
-    SemaphoreHandle_t      int_sem;        // INT-Pin dieses Chips -> rx_task
-    volatile uint32_t      isr_hits;       // Diagnose: kommt INT ueberhaupt an?
+    volatile uint32_t      isr_hits;       // Diagnose: kommt INT ueberhaupt an? (INT weckt rx_task ueber s_rx_wake)
     volatile bool          ok;             // Init-/SPI-Pruefung bestanden
+    // 16.12.2026 Zweikanal-Test: shadow = Chip liest nur mit (Frames komplett gelesen, gezaehlt, NICHT in die
+    // Queue, keine Markierungen, eigene Zaehler statt rx_count/g_can_hw_ovf -> Datei und Diagnose unveraendert)
+    bool                   shadow;
+    volatile uint64_t      rx_shadow;      // unter s_cnt_mux (64 Bit, siehe rx_count)
+    volatile uint32_t      ovf_shadow;
     // Bus-Profile: Timing-Register @ SYSCLK 40 MHz kommen aus can_cfg (aus Bitrate/Abtastpunkt berechnet,
     // Felder = Wert-1: BRP|TSEG1|TSEG2|SJW). Beispiel 500k/75 % -> 80 tq, NBTCFG 0x003A1313.
     volatile can_profile_t profile;        // aktives Profil (Start: TRACER.CFG)
@@ -153,6 +166,12 @@ typedef struct {
     bool                   rx_more;        // rx_task: Schleife wegen RX_SLICE_US verlassen, FIFO nicht leer
     volatile uint32_t      rx_busy_us;     // laufende Summe Lesezeit (nur rx_task schreibt; diag bildet Differenz)
     volatile uint32_t      rx_skipped;     // laufende Summe: Frames, die wegen voller Queue nur freigegeben wurden
+    // 16.12.2026 (Zweikanal-Flut): mehrere Frames je Statusabfrage (rx_avail)
+    bool                   batch_ok;       // FIFO1 liegt wie erwartet bei FIFO1_BASE (in mcp_init geprueft)
+    volatile uint32_t      rx_sta_reads;   // laufende Summe Statusabfragen (Frames je Abfrage = Diagnose)
+    volatile uint32_t      rx_ci_bad;      // Statusabfragen mit unstimmigem FIFOCI/Flags -> 1 Frame (soll 0 sein)
+    volatile uint32_t      rx_stale;       // im Stapel erkannte ALTE Objekte (Errata FIFOCI), nicht verwendet
+    uint32_t               last_tbc;       // Chip-Zeitstempel des zuletzt gelesenen Frames (nur rx_task)
 
     // Markierungen fuer den naechsten Frame, der in die Queue kommt (nur rx_task)
     bool                   mark_hw;        // Chip-FIFO-Ueberlauf noch keinem Frame mitgegeben
@@ -192,6 +211,8 @@ typedef struct {
 
 static mcp_ch_t           s_chs[CAN_CH_COUNT];
 static mcp_ch_t *volatile s_c = &s_chs[0];      // aktiver Kanal (nur rx_task schaltet um, ausser beim Start)
+static mcp_ch_t *volatile s_c2 = NULL;          // 16.12.2026 Zweikanal-Test: mitlesender Chip (sonst NULL)
+static SemaphoreHandle_t  s_rx_wake;            // INT eines beliebigen Chips -> rx_task
 
 // Summe eines Zaehlers ueber alle Kanaele. Die Diagnose zeigt Summen, damit die Werte wie bisher ueber einen
 // Kanalwechsel hinweg weiterlaufen (vorher gab es je Zaehler nur eine Variable fuer beide Kanaele).
@@ -278,6 +299,7 @@ static void rx_drain_before_switch(mcp_ch_t *c)
     c->last_drain_ok = rx_read_fifo(c, RX_SWITCH_DRAIN_US);
     c->last_drain_us = (uint32_t)(esp_timer_get_time() - t0);
     if (c->last_drain_ok) return;
+    if (c->shadow) { c->ovf_shadow++; return; }      // mitlesender Chip: nur zaehlen, keine Datei-Markierung
     g_can_hw_ovf++;
     c->mark_hw = true;
     dlog(ESP_LOG_WARN, "Umschalten: Chip-FIFO nicht leer (Dauerflut) -> Rest verworfen, als FIFO-Verlust vermerkt");
@@ -306,6 +328,20 @@ static void reg_write32(mcp_ch_t *c, uint16_t addr, uint32_t val)
         c->tx[2] = val;       c->tx[3] = val >> 8;
         c->tx[4] = val >> 16; c->tx[5] = val >> 24;
         spi_transaction_t t = { .length = 6 * 8, .tx_buffer = c->tx };
+        spi_device_polling_transmit(c->spi, &t);
+    }
+    xSemaphoreGive(c->spi_mtx);
+}
+
+// 16.12.2026: einzelnes Byte eines SFR schreiben (3 statt 6 Byte auf dem Bus; SFRs sind byteweise
+// beschreibbar, RAM nicht) - fuer UINC in rx_take_one.
+static void reg_write8(mcp_ch_t *c, uint16_t addr, uint8_t val)
+{
+    uint16_t cmd = CMD_WRITE | (addr & 0x0FFF);
+    xSemaphoreTake(c->spi_mtx, portMAX_DELAY);
+    if (c->spi) {
+        c->tx[0] = cmd >> 8; c->tx[1] = cmd & 0xFF; c->tx[2] = val;
+        spi_transaction_t t = { .length = 3 * 8, .tx_buffer = c->tx };
         spi_device_polling_transmit(c->spi, &t);
     }
     xSemaphoreGive(c->spi_mtx);
@@ -683,6 +719,14 @@ static bool mcp_init(mcp_ch_t *c)
     bool ok_lom = mcp_set_mode(c, MODE_LISTEN_ONLY);
     ESP_LOGI(TAG, "OPMOD=%" PRIu32 " (3=ListenOnly erwartet)", (reg_read32(c, REG_C1CON) >> 21) & 7);
 
+    // 16.12.2026: Vor dem ersten UINC zeigt FIFOUA1 auf das erste FIFO1-Objekt (ankommende Frames aendern es
+    // nicht) -> RAM-Lage pruefen. Abweichung: kein Fehler, nur weiter 1 Frame je Statusabfrage.
+    uint32_t ua0 = reg_read32(c, REG_C1FIFOUA1);
+    c->batch_ok = CT_HW_TS && ua0 == FIFO1_BASE;         // Stapel nur mit Chip-Zeitstempel (Altobjekt-Probe)
+    if (!c->batch_ok)
+        ESP_LOGW(TAG, "CAN_%d: FIFOUA1 nach Init 0x%03" PRIx32 " statt 0x%03x -> Lesen ohne Stapel", c->idx, ua0,
+                 (unsigned)FIFO1_BASE);
+
     // Interrupts ERST JETZT freigeben: RXIE (Bit 17) + RXOVIE (Bit 27).
     // Frueher stand hier (1<<19) = MODIE: der eigene Moduswechsel setzte MODIF, das nie
     // geloescht wurde -> INT dauerhaft aktiv -> ISR feuerte nie, RX lief nur im 50-ms-Poll.
@@ -720,6 +764,9 @@ static void bus_attach(mcp_ch_t *c)
     };
     spi_device_handle_t h;
     ESP_ERROR_CHECK(spi_bus_add_device(c->host, &dev, &h));
+    // 16.12.2026: Jeder Kanal hat seinen eigenen Host mit genau diesem einen Geraet -> Bus dauerhaft belegen.
+    // Sonst holt und gibt spi_device_polling_transmit die Bus-Sperre bei JEDEM Transfer (2-3 je Frame).
+    ESP_ERROR_CHECK(spi_device_acquire_bus(h, portMAX_DELAY));
 
     gpio_config_t io = {
         .pin_bit_mask = 1ULL << p->irq, .mode = GPIO_MODE_INPUT,
@@ -756,7 +803,7 @@ static void mcp_switch_channel(int ch)
 #endif
     bus_attach(n);                                     // nur beim ersten Waehlen dieses Kanals
     s_c = n;
-    xSemaphoreTake(n->int_sem, 0);                     // evtl. veraltete INT-Meldung verwerfen
+    xSemaphoreTake(s_rx_wake, 0);                      // evtl. veraltete INT-Meldung verwerfen
     n->ok = mcp_init(n);
     ESP_LOGW(TAG, "Kanal aktiv: CAN_%d (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d), Profil %s, %s",
              ch, n->pins->sclk, n->pins->mosi, n->pins->miso, n->pins->cs, n->pins->irq,
@@ -769,7 +816,7 @@ static void IRAM_ATTR int_isr(void *arg)
     mcp_ch_t *c = (mcp_ch_t *)arg;
     BaseType_t hp = pdFALSE;
     c->isr_hits++;
-    xSemaphoreGiveFromISR(c->int_sem, &hp);
+    xSemaphoreGiveFromISR(s_rx_wake, &hp);
     if (hp) portYIELD_FROM_ISR();
 }
 
@@ -919,24 +966,35 @@ static void ft_tick(mcp_ch_t *c)
 }
 #endif
 
+// 16.12.2026 Zweikanal-Test: beide Chips abwechselnd in kurzen Scheiben lesen. Der Chip-FIFO (26) ist bei der
+// hoechsten gemessenen Flutrate (6850 Frames/s) nach 3,8 ms voll -> keiner darf laenger warten als eine Scheibe
+// des anderen.
+#define RX_DUAL_SLICE_US 1000
+
 static void rx_task(void *arg)
 {
     for (;;) {
         mcp_ch_t *c = s_c;                                   // aktiver Kanal (nur dieser Task schaltet um)
+        mcp_ch_t *c2 = s_c2;                                 // Zweikanal-Test: mitlesender Chip (sonst NULL)
         // INT-getrieben; kurzer Timeout als Sicherheitsnetz (26er-FIFO reicht dann auch ohne INT).
         // Nach Abbruch durch RX_SLICE_US (FIFO nicht leer) nicht warten, nur Anforderungen abarbeiten.
-        xSemaphoreTake(c->int_sem, c->rx_more ? 0 : pdMS_TO_TICKS(RX_POLL_MS));
+        bool more = c->rx_more || (c2 && c2->rx_more);
+        xSemaphoreTake(s_rx_wake, more ? 0 : pdMS_TO_TICKS(RX_POLL_MS));
 
         int req = s_req_profile;                             // Profilwechsel angefordert?
         if (req >= 0) {
             s_req_profile = -1;
             if (c->active) dlog(ESP_LOG_WARN, "Profilwechsel im Aktiv-Modus gesperrt");
-            else           mcp_switch_profile(c, (can_profile_t)req);
+            else {
+                mcp_switch_profile(c, (can_profile_t)req);
+                if (c2 && c2->ok) mcp_switch_profile(c2, (can_profile_t)req);   // gleicher Bus -> gleiches Profil
+            }
         }
         int rc = s_req_ch;                                   // Kanalwechsel angefordert?
         if (rc >= 0) {
             s_req_ch = -1;
             if (c->active) dlog(ESP_LOG_WARN, "Kanalwechsel im Aktiv-Modus gesperrt");
+            else if (c2)   dlog(ESP_LOG_WARN, "Kanalwechsel im Zweikanal-Test gesperrt");
             else         { mcp_switch_channel(rc); c = s_c; }
         }
         int ra = s_req_active;                               // Aktiv-Modus an/aus?
@@ -948,6 +1006,8 @@ static void rx_task(void *arg)
 #if CT_HW_TS
         // Zeitbasis-Abgleich alle 100 ms (haelt auch die 64-Bit-Erweiterung des TBC aktuell, Busruhe egal)
         if (c->ts_need_hard || esp_timer_get_time() - c->ts_last_sync >= TS_SYNC_US) ts_sync(c, c->ts_need_hard);
+        if (c2 && c2->ok && (c2->ts_need_hard || esp_timer_get_time() - c2->ts_last_sync >= TS_SYNC_US))
+            ts_sync(c2, c2->ts_need_hard);
 #endif
 
         if (c->active && esp_timer_get_time() >= c->next_nm_us) {
@@ -966,104 +1026,185 @@ static void rx_task(void *arg)
         // 15.12.2026 (Lasttest Bus-Flut): Die Schleife laeuft hoechstens RX_SLICE_US am Stueck, dann geht es
         // oben weiter (Anforderungen Aktiv/Kanal/Profil, ts_sync) - vorher hing sie bei Dauerflut fest.
         // rx_more = FIFO war beim Abbruch noch nicht leer -> oben NICHT auf INT warten.
-        c->rx_more = !rx_read_fifo(c, RX_SLICE_US);
+        if (!c2) {
+            c->rx_more = !rx_read_fifo(c, RX_SLICE_US);
+        } else {                                             // Zweikanal-Test: abwechselnd, aktiver Kanal zuerst
+            c->rx_more = !rx_read_fifo(c, RX_DUAL_SLICE_US);
+            if (c2->ok) c2->rx_more = !rx_read_fifo(c2, RX_DUAL_SLICE_US);
+        }
     }
 }
 
 // Chip-FIFO lesen, bis er leer ist oder budget_us um sind (nur rx_task, auch aus den Umschaltfunktionen).
 // Rueckgabe true = FIFO leer.
+// UINC: gelesenen Frame im Chip freigeben (FIFO weiterschieben). 16.12.2026: nur Byte 1 von C1FIFOCON1
+// schreiben (UINC = Bit 8; TXREQ/FRESET im selben Byte bleiben 0, wie vorher beim ganzen Register).
+static inline void rx_uinc(mcp_ch_t *c) { reg_write8(c, REG_C1FIFOCON1 + 1, 0x01); }
+static int  rx_avail(mcp_ch_t *c, uint32_t sta, uint16_t ua);
+enum { RX_TOOK, RX_SKIPPED, RX_STALE };                  // Ergebnis von rx_take_one
+static int  rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch);
+
 static bool rx_read_fifo(mcp_ch_t *c, int64_t budget_us)
 {
     int64_t slice_t0 = esp_timer_get_time();
-    bool empty = false;
-    for (;;) {
+    bool empty = false, timeout = false;
+    while (!timeout) {
         // FIFOSTA1 + FIFOUA1 liegen hintereinander (0x060/0x064) -> EIN Transfer statt zwei
         uint8_t su[8];
         reg_read_buf(c, REG_C1FIFOSTA1, su, sizeof(su));
+        c->rx_sta_reads++;
         uint32_t sta = su[0] | (su[1] << 8) | (su[2] << 16) | ((uint32_t)su[3] << 24);
         if (sta & (1u << 3)) {                           // RXOVIF: Chip-FIFO war voll
-            g_can_hw_ovf++;
-            c->mark_hw = true;                           // naechster gelesener Frame traegt die Markierung
+            if (c->shadow) c->ovf_shadow++;              // mitlesender Chip: nur zaehlen
+            else { g_can_hw_ovf++; c->mark_hw = true; }  // naechster gelesener Frame traegt die Markierung
             reg_write32(c, REG_C1FIFOSTA1, 0);           // RXOVIF loeschen (Rest read-only)
         }
         if (!(sta & 0x1)) { empty = true; break; }       // TFNRFNIF=0: FIFO leer
         uint16_t ua = su[4] | (su[5] << 8);
 
-        // 15.12.2026: Queue voll -> Frame gar nicht erst lesen, nur zaehlen und freigeben. Vorher wurde
-        // jeder verworfene Frame komplett ueber SPI gelesen; bei ~5100 Frames/s war mcp_rx dadurch
-        // dauerbeschaeftigt und can_ingest (gleicher Kern, niedrigere Prioritaet) bekam fast keine
-        // Rechenzeit -> statt ~3600/s kamen nur ~180 Frames/s in die Datei (Einbruch statt Saettigung).
-        // Der Verlust bleibt exakt gezaehlt und wird am naechsten durchgekommenen Frame vermerkt.
-        if (uxQueueSpacesAvailable(g_can_rx_q) == 0) {
-            g_can_drops++;
-            if (c->lost_q < 0xFFFF) c->lost_q++;
-            c->rx_skipped++;
-            taskENTER_CRITICAL(&s_cnt_mux);
-            c->rx_count++;
-            taskEXIT_CRITICAL(&s_cnt_mux);
-            reg_write32(c, REG_C1FIFOCON1, c->fifocon1 | (1u << 8));  // UINC: FIFO weiterschieben
-            if (esp_timer_get_time() - slice_t0 >= budget_us) break;
-            continue;
+        // 16.12.2026 (Zweikanal-Flut): alle Frames, die laut dieser EINEN Statusabfrage schon da sind, am
+        // Stueck abholen (vorher je Frame eine eigene Statusabfrage = 3 statt 2 Transfers je Frame).
+        // Nach einem nur freigegebenen (ungelesenen) Frame oder einem erkannten Altobjekt neue Statusabfrage:
+        // UINC gibt es nur fuer Objekte, die als echt belegt sind (Statusflag "nicht leer" bzw. Zeitstempel).
+        int n = rx_avail(c, sta, ua);
+        for (int k = 0; k < n; k++, ua += RX_OBJ_SIZE) {
+            int r = rx_take_one(c, ua, k > 0);
+            if (esp_timer_get_time() - slice_t0 >= budget_us) { timeout = true; break; }
+            if (r != RX_TOOK) break;
         }
-
-        // 15.12.2026: Nur so viel lesen, wie der Frame hat. Erst Header + 8 Byte (Classic komplett,
-        // 20 Byte in EINEM Transfer statt immer 76 Byte in zwei), Rest nur bei FD-Frames > 8 Byte.
-        // RAM-Zugriffe bleiben 4-Byte-ausgerichtet (ua, RX_HDR und die Laengen sind Vielfache von 4).
-        uint8_t obj[RX_HDR + 64];                        // Header (8 bzw. 12 mit Zeitstempel) + max 64 Daten
-        reg_read_buf(c, RAM_START + ua, obj, RX_HDR + 8);
-
-        uint32_t r0 = obj[0] | (obj[1] << 8) | (obj[2] << 16) | ((uint32_t)obj[3] << 24);
-        uint32_t r1 = obj[4] | (obj[5] << 8) | (obj[6] << 16) | ((uint32_t)obj[7] << 24);
-
-        can_trace_t e;
-        bool ide = (r1 >> 4) & 1;                        // Extended?
-        e.ext = ide;
-        e.fd  = (r1 >> 7) & 1;                           // FDF
-        e.len = dlc2len(r1 & 0x0F);
-        if (e.len > 64) e.len = 64;
-        if (e.len > 8) {
-            size_t rest = ((e.len + 3u) & ~3u) - 8;      // auf 4 Byte aufgerundet, max 56 -> ein Transfer
-            reg_read_buf(c, RAM_START + ua + RX_HDR + 8, obj + RX_HDR + 8, rest);
-        }
-        if (ide) {
-            uint32_t sid = r0 & 0x7FF;
-            uint32_t eid = (r0 >> 11) & 0x3FFFF;
-            e.id = (sid << 18) | eid;                    // 29-bit
-        } else {
-            e.id = r0 & 0x7FF;                           // 11-bit
-        }
-#if CT_HW_TS
-        // 3. Wort = TBC-Stand am Frame-Anfang (SOF), vom Chip beim Empfang gesetzt
-        uint32_t r2 = obj[8] | (obj[9] << 8) | (obj[10] << 16) | ((uint32_t)obj[11] << 24);
-        e.ts_us = ts_frame(c, r2);
-#else
-        e.ts_us = esp_timer_get_time();                  // Software: Zeit beim Auslesen
-#endif
-        memcpy(e.data, obj + RX_HDR, e.len);             // Daten hinter dem Header
-        // 10.12.2026: Verluste am naechsten DURCHGEKOMMENEN Frame markieren (-> "# VERLUST:" im Trace)
-        e.lost_hw = c->mark_hw;
-        e.lost_q  = c->lost_q;
-        e.mode_ev    = c->mode_ev;                       // 15.12.2026: Umschaltung Aktiv-Modus ("# MODE:")
-        e.mode_multi = c->mode_multi;
-
-        if (xQueueSend(g_can_rx_q, &e, 0) != pdTRUE) {
-            g_can_drops++;
-            if (c->lost_q < 0xFFFF) c->lost_q++;         // Markierungen bleiben fuer den naechsten Frame
-        } else {
-            c->mark_hw = false;
-            c->lost_q  = 0;
-            c->mode_ev = CT_MODE_EV_NONE;
-            c->mode_multi = false;
-        }
-        taskENTER_CRITICAL(&s_cnt_mux);
-        c->rx_count++;
-        taskEXIT_CRITICAL(&s_cnt_mux);
-
-        reg_write32(c, REG_C1FIFOCON1, c->fifocon1 | (1u << 8));  // UINC: FIFO weiterschieben
-        if (esp_timer_get_time() - slice_t0 >= budget_us) break;
+        // 16.12.2026: INT (aktiv LOW) haengt nur an "FIFO nicht leer" und "Ueberlauf" (C1INT: RXIE, RXOVIE) ->
+        // HIGH = nichts mehr abzuholen, ohne SPI-Statusabfrage. Nur NACH mindestens einer echten Statusabfrage
+        // je Aufruf (oben), damit der 2-ms-Poll als Rueckfallebene bei gestoertem INT weiter wirkt.
+        // Noch LOW (Flag/Pegel kurz verzoegert) -> normale Statusabfrage.
+        if (!timeout && gpio_get_level(c->pins->irq)) { empty = true; break; }
     }
     c->rx_busy_us += (uint32_t)(esp_timer_get_time() - slice_t0);   // Diagnose: Lesezeit je Sekunde
     return empty;
+}
+
+// 16.12.2026: Wie viele Frames liegen ab ua am Stueck im Chip-FIFO? Im Empfangs-FIFO ist FIFOCI der Index,
+// in den der Chip den NAECHSTEN Frame schreibt, ua zeigt auf den naechsten zu lesenden -> Differenz
+// (gleich + TFERFFIF = voll). Nur bis zum Ring-Ende, danach beginnt FIFO1 wieder bei FIFO1_BASE -> neue
+// Statusabfrage. (So liest auch der Linux-Treiber mcp251xfd: Kopf aus FIFOCI, Schwanz aus FIFOUA.)
+// Gegenprobe mit den Flags voll/halb voll; jede Ungereimtheit -> nur 1 Frame (alter Weg) + Zaehler ci_bad.
+// Spaeter gelesenes FIFOCI kann nur GROESSER sein (neue Frames) -> n ist nie zu gross.
+static int rx_avail(mcp_ch_t *c, uint32_t sta, uint16_t ua)
+{
+    if (!c->batch_ok) return 1;
+    unsigned off = (unsigned)ua - FIFO1_BASE;            // ua < FIFO1_BASE -> riesig -> unten verworfen
+    int      rd  = (int)(off / RX_OBJ_SIZE);
+    int      ci  = (int)((sta >> 8) & 0x1F);
+    bool     full = sta & (1u << 2), half = sta & (1u << 1);
+    if (off % RX_OBJ_SIZE || rd >= RX_FIFO_DEPTH || ci >= RX_FIFO_DEPTH) goto bad;
+    int n = (ci - rd + RX_FIFO_DEPTH) % RX_FIFO_DEPTH;
+    if (n == 0) { if (!full) goto bad; n = RX_FIFO_DEPTH; }
+    else if (full) goto bad;
+    // grobe Probe (Grenze von "halb voll" bei 26 Plaetzen offen gelassen): faengt falsch gedeutetes FIFOCI
+    if ((half && n < RX_FIFO_DEPTH / 2 - 1) || (!half && n > RX_FIFO_DEPTH / 2 + 1)) goto bad;
+    return n < RX_FIFO_DEPTH - rd ? n : RX_FIFO_DEPTH - rd;
+bad:
+    c->rx_ci_bad++;
+    return 1;
+}
+
+// Einen Frame an RAM-Offset ua verarbeiten und freigeben (UINC). Nur rx_read_fifo.
+// later_in_batch = nicht das erste Objekt nach der Statusabfrage: dann ist es nur ueber FIFOCI als belegt
+// ausgewiesen -> Altobjekt-Probe ueber den Zeitstempel (siehe unten), kein Ueberspringen ohne Lesen.
+static int rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch)
+{
+    // 15.12.2026: Queue voll -> Frame gar nicht erst lesen, nur zaehlen und freigeben. Vorher wurde
+    // jeder verworfene Frame komplett ueber SPI gelesen; bei ~5100 Frames/s war mcp_rx dadurch
+    // dauerbeschaeftigt und can_ingest (gleicher Kern, niedrigere Prioritaet) bekam fast keine
+    // Rechenzeit -> statt ~3600/s kamen nur ~180 Frames/s in die Datei (Einbruch statt Saettigung).
+    // Der Verlust bleibt exakt gezaehlt und wird am naechsten durchgekommenen Frame vermerkt.
+    // 16.12.2026: Nur fuer das erste Objekt nach einer Statusabfrage (durch "nicht leer" belegt) - ein
+    // weiteres Objekt des Stapels koennte ein Altobjekt sein und wird erst nach der Probe freigegeben.
+    if (!c->shadow && uxQueueSpacesAvailable(g_can_rx_q) == 0) {
+        if (later_in_batch) return RX_SKIPPED;           // ungelesen, NICHT freigegeben -> neue Statusabfrage
+        g_can_drops++;
+        if (c->lost_q < 0xFFFF) c->lost_q++;
+        c->rx_skipped++;
+        taskENTER_CRITICAL(&s_cnt_mux);
+        c->rx_count++;
+        taskEXIT_CRITICAL(&s_cnt_mux);
+        rx_uinc(c);
+        return RX_SKIPPED;
+    }
+
+    // 15.12.2026: Nur so viel lesen, wie der Frame hat. Erst Header + 8 Byte (Classic komplett,
+    // 20 Byte in EINEM Transfer statt immer 76 Byte in zwei), Rest nur bei FD-Frames > 8 Byte.
+    // RAM-Zugriffe bleiben 4-Byte-ausgerichtet (ua, RX_HDR und die Laengen sind Vielfache von 4).
+    uint8_t obj[RX_HDR + 64];                        // Header (8 bzw. 12 mit Zeitstempel) + max 64 Daten
+    reg_read_buf(c, RAM_START + ua, obj, RX_HDR + 8);
+#if CT_HW_TS
+    // 16.12.2026 Altobjekt-Probe (Errata MCP2518FD DS80000789: FIFOCI kann verfaelscht sein -> man liest ueber
+    // das echte FIFO-Ende hinaus in alte Frames; im Flut-Test 2x je 26 alte Frames mit gleichem Zeitstempel in
+    // der Datei). Gegenmittel wie im Linux-Treiber mcp251xfd: Zeitstempel. Ein echter Folge-Frame im Stapel ist
+    // neuer als sein Vorgaenger, hoechstens 1 s (der Stapel wartet nie so lange). Sonst: Altobjekt -> nicht
+    // verwenden, NICHT freigeben, neue Statusabfrage.
+    uint32_t tbc = obj[8] | (obj[9] << 8) | (obj[10] << 16) | ((uint32_t)obj[11] << 24);
+    if (later_in_batch) {
+        uint32_t dt = tbc - c->last_tbc;                 // modulo 2^32 (TBC-Ueberlauf egal)
+        if (dt == 0 || dt > 1000000u) { c->rx_stale++; return RX_STALE; }
+    }
+    c->last_tbc = tbc;
+#endif
+
+    uint32_t r0 = obj[0] | (obj[1] << 8) | (obj[2] << 16) | ((uint32_t)obj[3] << 24);
+    uint32_t r1 = obj[4] | (obj[5] << 8) | (obj[6] << 16) | ((uint32_t)obj[7] << 24);
+
+    can_trace_t e;
+    bool ide = (r1 >> 4) & 1;                        // Extended?
+    e.ext = ide;
+    e.fd  = (r1 >> 7) & 1;                           // FDF
+    e.len = dlc2len(r1 & 0x0F);
+    if (e.len > 64) e.len = 64;
+    if (e.len > 8) {
+        size_t rest = ((e.len + 3u) & ~3u) - 8;      // auf 4 Byte aufgerundet, max 56 -> ein Transfer
+        reg_read_buf(c, RAM_START + ua + RX_HDR + 8, obj + RX_HDR + 8, rest);
+    }
+    if (ide) {
+        uint32_t sid = r0 & 0x7FF;
+        uint32_t eid = (r0 >> 11) & 0x3FFFF;
+        e.id = (sid << 18) | eid;                    // 29-bit
+    } else {
+        e.id = r0 & 0x7FF;                           // 11-bit
+    }
+#if CT_HW_TS
+    // 3. Wort = TBC-Stand am Frame-Anfang (SOF), vom Chip beim Empfang gesetzt
+    uint32_t r2 = obj[8] | (obj[9] << 8) | (obj[10] << 16) | ((uint32_t)obj[11] << 24);
+    e.ts_us = ts_frame(c, r2);
+#else
+    e.ts_us = esp_timer_get_time();                  // Software: Zeit beim Auslesen
+#endif
+    memcpy(e.data, obj + RX_HDR, e.len);             // Daten hinter dem Header
+    if (c->shadow) {                                 // Zweikanal-Test: komplett gelesen, nur gezaehlt
+        taskENTER_CRITICAL(&s_cnt_mux);
+        c->rx_shadow++;
+        taskEXIT_CRITICAL(&s_cnt_mux);
+        rx_uinc(c);
+        return RX_TOOK;
+    }
+    // 10.12.2026: Verluste am naechsten DURCHGEKOMMENEN Frame markieren (-> "# VERLUST:" im Trace)
+    e.lost_hw = c->mark_hw;
+    e.lost_q  = c->lost_q;
+    e.mode_ev    = c->mode_ev;                       // 15.12.2026: Umschaltung Aktiv-Modus ("# MODE:")
+    e.mode_multi = c->mode_multi;
+
+    if (xQueueSend(g_can_rx_q, &e, 0) != pdTRUE) {
+        g_can_drops++;
+        if (c->lost_q < 0xFFFF) c->lost_q++;         // Markierungen bleiben fuer den naechsten Frame
+    } else {
+        c->mark_hw = false;
+        c->lost_q  = 0;
+        c->mode_ev = CT_MODE_EV_NONE;
+        c->mode_multi = false;
+    }
+    taskENTER_CRITICAL(&s_cnt_mux);
+    c->rx_count++;
+    taskEXIT_CRITICAL(&s_cnt_mux);
+    rx_uinc(c);
+    return RX_TOOK;
 }
 
 // Diagnose: 1x/s empfangene Frames + Fehlerzaehler
@@ -1080,16 +1221,29 @@ static void diag_task(void *arg)
         trec = c->diag_trec;
         // 15.12.2026: rx_busy = Anteil der Sekunde in der Lese-Schleife (Kern 1), skip = Frames/s, die wegen
         // voller Queue ungelesen freigegeben wurden (zaehlen auch in drops)
-        static uint32_t last_busy = 0, last_skip = 0;
-        uint32_t busy = CH_SUM(rx_busy_us), skip = CH_SUM(rx_skipped);
+        // 16.12.2026: sta = Statusabfragen/s (Frames/s geteilt durch sta = Frames je Abfrage), ci_bad soll 0 bleiben
+        static uint32_t last_busy = 0, last_skip = 0, last_sta = 0;
+        uint32_t busy = CH_SUM(rx_busy_us), skip = CH_SUM(rx_skipped), sta = CH_SUM(rx_sta_reads);
         ESP_LOGI(TAG, "CAN_%d%s rx=%" PRIu64 " (+%" PRIu64 "/s) drops=%" PRIu32 " hw_ovf=%" PRIu32
                       " isr=%" PRIu32 " INT=%d REC=%" PRIu32 " TEC=%" PRIu32 " flags=0x%02" PRIx32
-                      " %s nm_ok=%" PRIu32 " nm_fail=%" PRIu32 " rx_busy=%" PRIu32 "%% skip=+%" PRIu32 "/s",
+                      " %s nm_ok=%" PRIu32 " nm_fail=%" PRIu32 " rx_busy=%" PRIu32 "%% skip=+%" PRIu32 "/s"
+                      " sta=+%" PRIu32 "/s ci_bad=%" PRIu32 " stale=%" PRIu32,
                  c->idx, c->ok ? "" : "(INIT-FEHLER)", rx, rx - last_rx, g_can_drops, g_can_hw_ovf, CH_SUM(isr_hits),
                  gpio_get_level(c->pins->irq), trec & 0xFF, (trec >> 8) & 0xFF, (trec >> 16) & 0xFF,
                  c->active ? "AKTIV" : "listen", CH_SUM(nm_ok), CH_SUM(nm_fail), (busy - last_busy) / 10000u,
-                 skip - last_skip);
-        last_rx = rx; last_busy = busy; last_skip = skip;
+                 skip - last_skip, sta - last_sta, CH_SUM(rx_ci_bad), CH_SUM(rx_stale));
+        last_rx = rx; last_busy = busy; last_skip = skip; last_sta = sta;
+        mcp_ch_t *c2 = s_c2;
+        if (c2) {                                 // Zweikanal-Test: mitlesender Chip (rx_busy oben = beide)
+            static uint64_t last_rx2 = 0;
+            taskENTER_CRITICAL(&s_cnt_mux);
+            uint64_t rx2 = c2->rx_shadow;
+            taskEXIT_CRITICAL(&s_cnt_mux);
+            ESP_LOGI(TAG, "  CAN_%d%s mitlesend rx=%" PRIu64 " (+%" PRIu64 "/s) hw_ovf=%" PRIu32 " INT=%d",
+                     c2->idx, c2->ok ? "" : "(INIT-FEHLER)", rx2, rx2 - last_rx2, c2->ovf_shadow,
+                     gpio_get_level(c2->pins->irq));
+            last_rx2 = rx2;
+        }
 
         // 08.12.2026: Speicher-Telemetrie alle 10 s (Absturz esp_hosted bei erschoepftem internem
         // DMA-RAM waehrend WLAN-Download). dma=frei/Minimum seit Start, blk=groesster freier Block,
@@ -1120,7 +1274,8 @@ void can_tracer_start(void)
 {
     g_can_rx_q = xQueueCreate(RX_QUEUE_LEN, sizeof(can_trace_t));
     s_dlog_q   = xQueueCreate(DLOG_N, sizeof(dlog_t));
-    configASSERT(g_can_rx_q && s_dlog_q);
+    s_rx_wake  = xSemaphoreCreateBinary();
+    configASSERT(g_can_rx_q && s_dlog_q && s_rx_wake);
 
     // Kanal-Strukturen: beide Kanaele bekommen ihren Zustand, aufgebaut wird nur der Startkanal
     can_profile_t prof = (can_profile_t)can_cfg_general()->start_profile;
@@ -1131,12 +1286,10 @@ void can_tracer_start(void)
         c->host    = s_pins[i].host;
         c->spi     = NULL;
         c->spi_mtx = xSemaphoreCreateMutex();
-        c->int_sem = xSemaphoreCreateBinary();
         configASSERT(c->spi_mtx);
         c->profile = prof;
         c->mode_ev = CT_MODE_EV_NONE;
         c->last_drain_ok = true;
-        configASSERT(c->int_sem);
     }
 
     // Startkanal/-profil aus TRACER.CFG (Standard CAN_0 / Profil 1); die Pins des anderen Kanals bleiben
@@ -1146,6 +1299,17 @@ void can_tracer_start(void)
     s_c = c;
     bus_attach(c);
     c->ok = mcp_init(c);
+#if CT_DUAL_TEST
+    {   // Zweikanal-Test: der andere Chip liest im Listen Only mit (vor dem Start von rx_task eingerichtet)
+        mcp_ch_t *c2 = &s_chs[1 - c->idx];
+        c2->shadow = true;
+        bus_attach(c2);
+        c2->ok = mcp_init(c2);
+        s_c2 = c2;
+        ESP_LOGW(TAG, "ZWEIKANAL-TEST: CAN_%d liest mit (Listen Only, nur gezaehlt), %s",
+                 c2->idx, c2->ok ? "Init ok" : "INIT FEHLERHAFT -> wird nicht gelesen");
+    }
+#endif
 
     // Hoechste Prioritaet: der Chip-FIFO fasst nur 28 Frames (~30 ms bei 920 Frames/s; RX per INT,
     // 2-ms-Poll nur als Rueckfallebene). esp_hosted-Tasks laufen mit Prio 23 ohne Kernbindung; beim C6-Start (SDIO-Init
@@ -1198,6 +1362,10 @@ void can_tracer_get_diag(can_diag_t *d)
     d->isr = CH_SUM(isr_hits);
     d->rec = trec & 0xFF; d->tec = (trec >> 8) & 0xFF; d->flags = (trec >> 16) & 0xFF;
     d->ch_ok = c->ok;
+    d->sta_reads = CH_SUM(rx_sta_reads);
+    d->ci_bad    = CH_SUM(rx_ci_bad);
+    d->stale     = CH_SUM(rx_stale);
+    d->batch_ok  = c->batch_ok;
 #if CT_HW_TS
     d->ts_hw = true;
     d->ts_err_us = c->ts_err_us; d->ts_resync = CH_SUM(ts_resync);
@@ -1206,6 +1374,21 @@ void can_tracer_get_diag(can_diag_t *d)
     d->ts_hw = false;
     d->ts_err_us = 0; d->ts_resync = 0; d->ts_fallback = 0; d->ts_back = 0; d->ts_torn = 0;
 #endif
+    mcp_ch_t *c2 = s_c2;
+    d->dual = c2 != NULL;
+    if (c2) {
+        d->ch2 = (uint8_t)c2->idx;
+        d->ok2 = c2->ok;
+        taskENTER_CRITICAL(&s_cnt_mux);
+        d->rx2 = c2->rx_shadow;
+        taskEXIT_CRITICAL(&s_cnt_mux);
+        d->ovf2 = c2->ovf_shadow;
+#if CT_HW_TS
+        d->ts_err2_us = c2->ts_err_us;
+#else
+        d->ts_err2_us = 0;
+#endif
+    }
 }
 
 const char *can_tracer_ts_desc(void)

@@ -68,6 +68,13 @@ void can_tracer_set_active(bool on);                     // asynchron, wirkt nac
 bool can_tracer_get_active(void);                        // tatsaechlich aktiv (Chip im Normal-Mode)
 void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail);
 
+// --- 16.12.2026 Zweikanal-Test (nur Build-Ordner build_dual / build_flood_dual, main/CMakeLists.txt):
+//     der andere Chip empfaengt parallel im Listen Only mit. Seine Frames werden komplett gelesen (volle
+//     Last), aber nur gezaehlt - nicht in Datei/Anzeige. Kanalwechsel ist dabei gesperrt.
+#ifndef CT_DUAL_TEST
+#define CT_DUAL_TEST 0
+#endif
+
 // --- Diagnose fuer WLAN (/api/ids), 08.12.2026: Werte der 1-s-Diagnose (kein SPI-Zugriff im Aufrufer)
 typedef struct {
     uint64_t rx;        // empfangene Frames seit Start (10.12.2026: 64 Bit)
@@ -75,6 +82,11 @@ typedef struct {
     uint8_t  rec, tec;  // Empfangs-/Sendefehlerzaehler
     uint8_t  flags;     // C1TREC Bits 16..23 (EWARN/RXWARN/TXWARN/RXBP/TXBP/TXBO)
     bool     ch_ok;     // SPI-/Init-Pruefung des aktiven Kanals
+    // 16.12.2026: Lesen mehrerer Frames je Statusabfrage (beide Chips zusammen)
+    uint32_t sta_reads; // Statusabfragen seit Start (laeuft ueber, nur Differenzen nutzen)
+    uint32_t ci_bad;    // unstimmige Statusabfragen (soll 0 sein)
+    uint32_t stale;     // erkannte Altobjekte im Stapel (Errata FIFOCI; verworfen, nicht in der Datei)
+    bool     batch_ok;  // aktiver Chip: FIFO1-Lage geprueft, Stapel-Lesen an
     // 10.12.2026 Hardware-Zeitstempel (MCP2518FD): Abgleich mit esp_timer
     bool     ts_hw;        // Zeitstempel kommen vom CAN-Chip
     int32_t  ts_err_us;    // letzte Abweichung Chip-Zeitbasis <-> esp_timer vor Korrektur
@@ -82,6 +94,13 @@ typedef struct {
     uint32_t ts_fallback;  // Frames mit Ersatz-Zeitstempel (unplausibel) - soll 0 sein
     uint32_t ts_back;      // auf Vorgaenger angehobene Zeitstempel (waeren rueckwaerts) - soll 0 sein
     uint32_t ts_torn;      // verworfene Abgleich-Messungen (TBC beim SPI-Lesen zerrissen) - selten, harmlos
+    // 16.12.2026 Zweikanal-Test: mitlesender zweiter Chip (dual = false -> Rest ohne Bedeutung)
+    bool     dual;
+    uint8_t  ch2;          // Kanalnummer des mitlesenden Chips
+    bool     ok2;          // dessen SPI-/Init-Pruefung
+    uint64_t rx2;          // dort empfangene Frames (nur gezaehlt)
+    uint32_t ovf2;         // dessen Chip-FIFO-Ueberlaeufe
+    int32_t  ts_err2_us;   // dessen Zeitbasis-Abweichung
 } can_diag_t;
 void can_tracer_get_diag(can_diag_t *d);
 const char *can_tracer_ts_desc(void);   // Art der Zeitstempel (fuer Dateikoepfe)
