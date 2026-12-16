@@ -203,8 +203,9 @@ static esp_err_t ids_get(httpd_req_t *req)
                    d.rx, g_can_drops, g_can_hw_ovf, d.isr, d.rec, d.tec, d.flags, d.ch_ok ? "true" : "false",
                    nm_ok, nm_fail);
         // 16.12.2026: Statusabfragen des Empfangs (Frames je Abfrage aus Differenzen von rx und sta)
-        out_printf(&o, ",\"rd\":{\"batch\":%s,\"sta\":%" PRIu32 ",\"ci_bad\":%" PRIu32 ",\"stale\":%" PRIu32 "}",
-                   d.batch_ok ? "true" : "false", d.sta_reads, d.ci_bad, d.stale);
+        out_printf(&o, ",\"rd\":{\"batch\":%s,\"sta\":%" PRIu32 ",\"ci_bad\":%" PRIu32 ",\"stale\":%" PRIu32
+                       ",\"spi_khz\":%d,\"spi_chk\":%" PRIu32 ",\"spi_err\":%" PRIu32 "}",
+                   d.batch_ok ? "true" : "false", d.sta_reads, d.ci_bad, d.stale, d.spi_khz, d.spi_chk, d.spi_err);
         // 10.12.2026: Hardware-Zeitstempel (Abgleich-Abweichung, Neuabgleiche, Ersatz-/Rueckwaerts-Faelle)
         out_printf(&o, ",\"ts\":{\"hw\":%s,\"err_us\":%" PRId32 ",\"resync\":%" PRIu32 ",\"fallback\":%" PRIu32
                        ",\"back\":%" PRIu32 ",\"torn\":%" PRIu32 "}", d.ts_hw ? "true" : "false", d.ts_err_us,

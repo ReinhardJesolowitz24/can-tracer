@@ -87,6 +87,9 @@ typedef struct {
     uint32_t ci_bad;    // unstimmige Statusabfragen (soll 0 sein)
     uint32_t stale;     // erkannte Altobjekte im Stapel (Errata FIFOCI; verworfen, nicht in der Datei)
     bool     batch_ok;  // aktiver Chip: FIFO1-Lage geprueft, Stapel-Lesen an
+    int      spi_khz;   // 16.12.2026: tatsaechlicher SPI-Takt des aktiven Chips
+    uint32_t spi_chk;   // laufende SPI-Leitungspruefungen (beide Chips)
+    uint32_t spi_err;   // davon falsch zurueckgelesen (soll 0 sein)
     // 10.12.2026 Hardware-Zeitstempel (MCP2518FD): Abgleich mit esp_timer
     bool     ts_hw;        // Zeitstempel kommen vom CAN-Chip
     int32_t  ts_err_us;    // letzte Abweichung Chip-Zeitbasis <-> esp_timer vor Korrektur

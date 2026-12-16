@@ -13,6 +13,8 @@
 //              Frames je Statusabfrage (rx_avail), UINC als 1-Byte-Schreiben, SPI-Bus dauerhaft belegt,
 //              "leer" ueber den INT-Pegel. Altobjekt-Probe ueber Zeitstempel (Errata FIFOCI, im Flut-Test
 //              2x 26 alte Frames in der Datei).
+//  2026-12-16: SPI-Takt 10 -> 16 MHz (Datenblatt: <= 0,85 x SYSCLK/2 = 17 MHz) + laufende Leitungspruefung
+//              (spi_check, 1x/s je Chip, Zaehler spi_err).
 //
 //  Fuellt dieselbe g_can_rx_q / can_trace_t wie das TWAI-Backend, damit
 //  can_trace_view.c unveraendert bleibt.
@@ -57,7 +59,10 @@ static const ch_pins_t s_pins[CAN_CH_COUNT] = {
     { .sclk = 51, .mosi = 52, .miso = 50, .cs = 49, .irq = 34, .host = SPI2_HOST },  // CAN_0 (INT0: 07.12.2026 auf HW verifiziert)
     { .sclk = 28, .mosi = 29, .miso = 30, .cs = 31, .irq =  5, .host = SPI3_HOST },  // CAN_1 (08.12.2026 verdrahtet, linke Board-Leiste)
 };
-#define SPI_CLK_HZ    (10 * 1000 * 1000)   // 10 MHz (HAT erlaubt bis 20)
+// 16.12.2026: 10 -> 16 MHz (Zweikanal-Flut: kuerzere Transfers). MCP2518FD-Datenblatt: SCK max 20 MHz, aber
+// zugleich <= 0,85 x SYSCLK/2 = 17 MHz bei SYSCLK 40 MHz. 16 MHz = 80-MHz-Takt / 5. Laufende Kontrolle der
+// Leitungen: spi_check (Muster in ein freies RAM-Wort schreiben und zuruecklesen, 1x/s je Chip).
+#define SPI_CLK_HZ    (16 * 1000 * 1000)
 #define RX_QUEUE_LEN  256
 #define RX_POLL_MS    2         // Sicherheitsnetz, falls INT nicht ankommt
 
@@ -172,6 +177,9 @@ typedef struct {
     volatile uint32_t      rx_ci_bad;      // Statusabfragen mit unstimmigem FIFOCI/Flags -> 1 Frame (soll 0 sein)
     volatile uint32_t      rx_stale;       // im Stapel erkannte ALTE Objekte (Errata FIFOCI), nicht verwendet
     uint32_t               last_tbc;       // Chip-Zeitstempel des zuletzt gelesenen Frames (nur rx_task)
+    // 16.12.2026 SPI-Takt 16 MHz: tatsaechlicher Takt + laufende Leitungspruefung (spi_check, nur rx_task)
+    int                    spi_khz;
+    volatile uint32_t      spi_chk, spi_err;
 
     // Markierungen fuer den naechsten Frame, der in die Queue kommt (nur rx_task)
     bool                   mark_hw;        // Chip-FIFO-Ueberlauf noch keinem Frame mitgegeben
@@ -767,6 +775,8 @@ static void bus_attach(mcp_ch_t *c)
     // 16.12.2026: Jeder Kanal hat seinen eigenen Host mit genau diesem einen Geraet -> Bus dauerhaft belegen.
     // Sonst holt und gibt spi_device_polling_transmit die Bus-Sperre bei JEDEM Transfer (2-3 je Frame).
     ESP_ERROR_CHECK(spi_device_acquire_bus(h, portMAX_DELAY));
+    spi_device_get_actual_freq(h, &c->spi_khz);
+    ESP_LOGI(TAG, "CAN_%d: SPI%d, Takt %d kHz", c->idx, c->host + 1, c->spi_khz);
 
     gpio_config_t io = {
         .pin_bit_mask = 1ULL << p->irq, .mode = GPIO_MODE_INPUT,
@@ -971,8 +981,25 @@ static void ft_tick(mcp_ch_t *c)
 // des anderen.
 #define RX_DUAL_SLICE_US 1000
 
+// 16.12.2026 (SPI 16 MHz): Leitungspruefung im Betrieb. Wechselndes 32-Bit-Muster in das freie letzte RAM-Wort
+// (0xBFC, siehe mcp_init) schreiben und zuruecklesen -> jedes Bit beider Richtungen (MOSI/MISO) wird
+// regelmaessig mit 0 und 1 geprueft. Nur rx_task (kein Wettlauf mit Reset/Init beim Kanalwechsel).
+#define SPI_CHECK_US 1000000
+static void spi_check(mcp_ch_t *c)
+{
+    if (!c->spi || !c->ok) return;
+    uint32_t pat = (c->spi_chk * 2654435761u) ^ ((c->spi_chk & 1) ? 0xA55A3CC3u : 0x5AA5C33Cu);
+    reg_write32(c, RAM_START + 2044, pat);
+    if (reg_read32(c, RAM_START + 2044) != pat) {
+        c->spi_err++;
+        dlog(ESP_LOG_ERROR, "SPI-Pruefung: RAM-Muster falsch zurueckgelesen (Leitung/Takt?)");
+    }
+    c->spi_chk++;
+}
+
 static void rx_task(void *arg)
 {
+    int64_t spichk_last = 0;
     for (;;) {
         mcp_ch_t *c = s_c;                                   // aktiver Kanal (nur dieser Task schaltet um)
         mcp_ch_t *c2 = s_c2;                                 // Zweikanal-Test: mitlesender Chip (sonst NULL)
@@ -1009,6 +1036,12 @@ static void rx_task(void *arg)
         if (c2 && c2->ok && (c2->ts_need_hard || esp_timer_get_time() - c2->ts_last_sync >= TS_SYNC_US))
             ts_sync(c2, c2->ts_need_hard);
 #endif
+
+        if (esp_timer_get_time() - spichk_last >= SPI_CHECK_US) {
+            spichk_last = esp_timer_get_time();
+            spi_check(c);
+            if (c2) spi_check(c2);
+        }
 
         if (c->active && esp_timer_get_time() >= c->next_nm_us) {
             c->next_nm_us += (int64_t)can_cfg_profile(c->profile)->act_cycle_ms * 1000LL;
@@ -1227,11 +1260,11 @@ static void diag_task(void *arg)
         ESP_LOGI(TAG, "CAN_%d%s rx=%" PRIu64 " (+%" PRIu64 "/s) drops=%" PRIu32 " hw_ovf=%" PRIu32
                       " isr=%" PRIu32 " INT=%d REC=%" PRIu32 " TEC=%" PRIu32 " flags=0x%02" PRIx32
                       " %s nm_ok=%" PRIu32 " nm_fail=%" PRIu32 " rx_busy=%" PRIu32 "%% skip=+%" PRIu32 "/s"
-                      " sta=+%" PRIu32 "/s ci_bad=%" PRIu32 " stale=%" PRIu32,
+                      " sta=+%" PRIu32 "/s ci_bad=%" PRIu32 " stale=%" PRIu32 " spi_err=%" PRIu32,
                  c->idx, c->ok ? "" : "(INIT-FEHLER)", rx, rx - last_rx, g_can_drops, g_can_hw_ovf, CH_SUM(isr_hits),
                  gpio_get_level(c->pins->irq), trec & 0xFF, (trec >> 8) & 0xFF, (trec >> 16) & 0xFF,
                  c->active ? "AKTIV" : "listen", CH_SUM(nm_ok), CH_SUM(nm_fail), (busy - last_busy) / 10000u,
-                 skip - last_skip, sta - last_sta, CH_SUM(rx_ci_bad), CH_SUM(rx_stale));
+                 skip - last_skip, sta - last_sta, CH_SUM(rx_ci_bad), CH_SUM(rx_stale), CH_SUM(spi_err));
         last_rx = rx; last_busy = busy; last_skip = skip; last_sta = sta;
         mcp_ch_t *c2 = s_c2;
         if (c2) {                                 // Zweikanal-Test: mitlesender Chip (rx_busy oben = beide)
@@ -1365,6 +1398,9 @@ void can_tracer_get_diag(can_diag_t *d)
     d->sta_reads = CH_SUM(rx_sta_reads);
     d->ci_bad    = CH_SUM(rx_ci_bad);
     d->stale     = CH_SUM(rx_stale);
+    d->spi_khz   = c->spi_khz;
+    d->spi_chk   = CH_SUM(spi_chk);
+    d->spi_err   = CH_SUM(spi_err);
     d->batch_ok  = c->batch_ok;
 #if CT_HW_TS
     d->ts_hw = true;

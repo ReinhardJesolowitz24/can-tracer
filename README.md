@@ -109,7 +109,10 @@ The same wiring drawn on both boards (back of the display board, component side 
   ground would bypass the isolation of the HAT.
 - Insulate unused wire ends of the supplied cables, especially **BAT, 3V3 and VO4** – loose Dupont
   ends can cause short circuits.
-- Keep the SPI wires short; the firmware runs SPI at 10 MHz.
+- Keep the SPI wires short; the firmware runs SPI at 16 MHz (MCP2518FD limit at 40 MHz system clock:
+  17 MHz). It checks the wiring at start-up and, while running, writes and reads back a test pattern in
+  each controller once per second (`/api/ids` → `rd.spi_err`, must stay 0). Firmware up to v0.1.3 ran
+  SPI at 10 MHz.
 - The pin assignment is defined in `main/mcp2518fd.c` (table `s_pins`). If you wire differently,
   change only this table – and, for an updated drawing, the list `WIRES` in
   `tools/make_wiring_svg.py`. `python tools/make_wiring_svg.py` regenerates `docs/wiring.svg` and refuses
@@ -388,7 +391,8 @@ read of the MCP2518FD reports as waiting (`batch`: enabled; `sta`: number of sta
 compare with the frame counter). Because the FIFO index in that status can be wrong (MCP2518FD
 errata, DS80000789), every further frame of such a batch must carry a newer hardware timestamp than its
 predecessor; an older object is not used and not released (`stale` counts these cases). `ci_bad`
-counts inconsistent status reads; both fall back to reading one frame at a time.
+counts inconsistent status reads; both fall back to reading one frame at a time. `spi_khz` is the actual
+SPI clock, `spi_chk` / `spi_err` the running wiring checks and how many of them failed.
 
 ## Prebuilt firmware (no ESP-IDF needed)
 
@@ -443,7 +447,7 @@ test firmware then switches it off for 0.3–4 s and on again for 4–10 s at ra
 ECU repeats the frame it was sending because nobody acknowledges it (~3600–6850 frames/s at
 500 kbit/s, depending on the frame length). Record with REC and check the file with the tools below:
 every loss must be marked. On the test bench all floods (up to ~6850 frames/s) were recorded without
-loss; with `build_flood_dual` (reading both chips) floods up to ~4600 frames/s, faster ones with marked
+loss; with `build_flood_dual` (reading both chips) floods up to ~5100 frames/s, faster ones with marked
 losses. Every
 switch appears as a `# MODE:` line; pauses directly before such a line are the ECU going silent without
 acknowledgement and are not counted as losses by `check_losses.py`. The test firmware adds a measurement
