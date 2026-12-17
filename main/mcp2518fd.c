@@ -64,7 +64,9 @@ static const ch_pins_t s_pins[CAN_CH_COUNT] = {
 // zugleich <= 0,85 x SYSCLK/2 = 17 MHz bei SYSCLK 40 MHz. 16 MHz = 80-MHz-Takt / 5. Laufende Kontrolle der
 // Leitungen: spi_check (Muster in ein freies RAM-Wort schreiben und zuruecklesen, 1x/s je Chip).
 #define SPI_CLK_HZ    (16 * 1000 * 1000)
-#define RX_QUEUE_LEN  256
+// 17.12.2026 Stufe 6: 256 -> 1600 Eintraege (x 80 B = 125 KB je Kanal, PSRAM). 256 reichten bei einer Bus-Flut
+// (~6850 Frames/s) nur ~37 ms Verzug von can_ingest; 1600 ueberbruecken ~230 ms (Flut) bzw. ~1,7 s (917/s).
+#define RX_QUEUE_LEN  1600
 #define RX_POLL_MS    2         // Sicherheitsnetz, falls INT nicht ankommt
 
 // 10.12.2026: HARDWARE-ZEITSTEMPEL. Bisher bekam jeder Frame esp_timer-Zeit beim AUSLESEN -> gelegentlich
@@ -236,6 +238,9 @@ QueueHandle_t     g_can_rx_q   = NULL;
 QueueHandle_t     g_can_rx_q2  = NULL;   // 16.12.2026 Stufe 4: zweiter Kanal (nur Zweikanal-Test, sonst NULL)
 volatile uint32_t g_can_drops  = 0;   // Queue zum UI voll
 volatile uint32_t g_can_hw_ovf = 0;   // Chip-FIFO uebergelaufen (Ereignisse, >=1 Frame verloren)
+// 17.12.2026 Stufe 6: dieselben Verluste des gewaehlten Kanals fortlaufend - Clear (Anzeige) nullt nur g_*,
+// die Abschlusszeile einer Aufnahme rechnet mit diesen (sonst fehlten Verluste vor einem Clear in der Bilanz)
+static volatile uint32_t s_tot_drops, s_tot_hw_ovf;
 
 static portMUX_TYPE       s_cnt_mux  = portMUX_INITIALIZER_UNLOCKED;
 // 16.12.2026 Stufe 4: Abnehmer der zweiten Warteschlange (dual_sink_task, nur Zweikanal-Test)
@@ -314,7 +319,7 @@ static void rx_drain_before_switch(mcp_ch_t *c)
     c->last_drain_us = (uint32_t)(esp_timer_get_time() - t0);
     if (c->last_drain_ok) return;
     if (c->shadow) c->ovf_shadow++;                  // mitlesender Chip: eigener Zaehler (Stufe 4: Markierung
-    else           g_can_hw_ovf++;                   // geht in seine Warteschlange)
+    else         { g_can_hw_ovf++; s_tot_hw_ovf++; } // geht in seine Warteschlange)
     c->mark_hw = true;
     dlog(ESP_LOG_WARN, "Umschalten: Chip-FIFO nicht leer (Dauerflut) -> Rest verworfen, als FIFO-Verlust vermerkt");
 }
@@ -1078,7 +1083,7 @@ static inline void rx_count_frame(mcp_ch_t *c)
 }
 static inline void rx_count_drop(mcp_ch_t *c)
 {
-    if (c->shadow) c->q_drops_shadow++; else g_can_drops++;
+    if (c->shadow) c->q_drops_shadow++; else { g_can_drops++; s_tot_drops++; }
 }
 // 17.12.2026 Fehlerspeicher: Beginn einer Verlustserie (Warteschlange voll). Gleiche Folgeeintraege zaehlt
 // ct_err_add nur hoch. Kostet einige us (CRC + Cache-Rueckschreiben), daher nur am Beginn einer Serie.
@@ -1101,7 +1106,7 @@ static bool rx_read_fifo(mcp_ch_t *c, int64_t budget_us)
         uint32_t sta = su[0] | (su[1] << 8) | (su[2] << 16) | ((uint32_t)su[3] << 24);
         if (sta & (1u << 3)) {                           // RXOVIF: Chip-FIFO war voll
             if (c->shadow) c->ovf_shadow++;              // mitlesender Chip: eigener Zaehler
-            else           g_can_hw_ovf++;
+            else         { g_can_hw_ovf++; s_tot_hw_ovf++; }
             c->mark_hw = true;                           // naechster gelesene Frame traegt die Markierung
             ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: chip FIFO overflow (marked in the file)", c->idx);
             reg_write32(c, REG_C1FIFOSTA1, 0);           // RXOVIF loeschen (Rest read-only)
@@ -1310,31 +1315,46 @@ static void diag_task(void *arg)
     }
 }
 
-#if CT_DUAL_TEST
-// 16.12.2026 Zweikanal Stufe 4: Platzhalter fuer den spaeteren zweiten Schreibpfad. Leert g_can_rx_q2 auf
-// Kern 0 mit derselben Prioritaet wie can_ingest und prueft dabei: Kanal stimmt, Zeit laeuft nicht rueckwaerts,
-// Verlust-Vermerke addieren sich zu den Verlusten der Warteschlange (Zaehler s_q2_* oben).
-static void dual_sink_task(void *arg)
+// 17.12.2026 Stufe 6: Den zweiten Kanal liest jetzt can_ingest2 (can_trace_view.c: eigene Datei + EVT) statt
+// des zaehlenden Platzhalters aus Stufe 4. Die Pruefungen bleiben: Kanal stimmt, Zeit laeuft nicht rueckwaerts,
+// Verlust-Vermerke addieren sich zu den Verlusten der Warteschlange (Zaehler s_q2_* oben, /api/ids dual).
+// Nur aus can_ingest2 aufrufen (ein Aufrufer -> last_ts ohne Sperre).
+void can_tracer_dual_seen(const can_trace_t *e)
 {
-    can_trace_t e;
-    int64_t last_ts = 0;
-    for (;;) {
-        if (xQueueReceive(g_can_rx_q2, &e, portMAX_DELAY) != pdTRUE) continue;
-        mcp_ch_t *c2 = s_c2;
-        if (!c2 || e.ch != c2->idx || e.ts_us < last_ts) s_q2_bad++;
-        last_ts = e.ts_us;
-        taskENTER_CRITICAL(&s_cnt_mux);
-        s_q2_rx++;
-        s_q2_marked += e.lost_q;
-        taskEXIT_CRITICAL(&s_cnt_mux);
-    }
+    static int64_t last_ts = 0;
+    mcp_ch_t *c2 = s_c2;
+    if (!c2 || e->ch != c2->idx || e->ts_us < last_ts) s_q2_bad++;
+    last_ts = e->ts_us;
+    taskENTER_CRITICAL(&s_cnt_mux);
+    s_q2_rx++;
+    s_q2_marked += e->lost_q;
+    taskEXIT_CRITICAL(&s_cnt_mux);
 }
-#endif
+
+int can_tracer_dual_channel(void)
+{
+    mcp_ch_t *c2 = s_c2;
+    return c2 ? c2->idx : -1;
+}
+
+const char *can_tracer_channel_name(int ch) { return ch == 0 ? "CAN_0" : "CAN_1"; }
+
+// Verlust-Zaehler eines Kanals (Abschlusszeile der Datei), fortlaufend (Clear nullt sie nicht):
+// gewaehlter Kanal = s_tot_*, mitlesender Kanal = seine eigenen Zaehler
+void can_tracer_loss_counts(int ch, uint32_t *hw_ovf, uint32_t *q_drops)
+{
+    mcp_ch_t *c2 = s_c2;
+    if (c2 && ch == c2->idx) { *hw_ovf = c2->ovf_shadow; *q_drops = c2->q_drops_shadow; }
+    else                     { *hw_ovf = s_tot_hw_ovf;   *q_drops = s_tot_drops; }
+}
 
 // ---------- Public (gleiche Signatur wie TWAI-Backend) ----------
 void can_tracer_start(void)
 {
-    g_can_rx_q = xQueueCreate(RX_QUEUE_LEN, sizeof(can_trace_t));
+    // 17.12.2026 Stufe 6: Empfangswarteschlangen im PSRAM statt im internen RAM (bis dahin je 256 x 80 B = 20 KB).
+    // Im Zweikanal-Test blieben sonst nur ~1 KB DMA-faehiger interner RAM; waehrend einer WLAN-Abfrage
+    // scheiterte dann ein SD-Schreibzugriff (EIO, beide Aufnahmen abgebrochen). Zugriff nur aus Tasks.
+    g_can_rx_q = xQueueCreateWithCaps(RX_QUEUE_LEN, sizeof(can_trace_t), MALLOC_CAP_SPIRAM);
     s_dlog_q   = xQueueCreate(DLOG_N, sizeof(dlog_t));
     s_rx_wake  = xSemaphoreCreateBinary();
     configASSERT(g_can_rx_q && s_dlog_q && s_rx_wake);
@@ -1365,16 +1385,15 @@ void can_tracer_start(void)
 #if CT_DUAL_TEST
     {   // Zweikanal-Test: der andere Chip liest im Listen Only mit (vor dem Start von rx_task eingerichtet)
         mcp_ch_t *c2 = &s_chs[1 - c->idx];
-        g_can_rx_q2 = xQueueCreate(RX_QUEUE_LEN, sizeof(can_trace_t));   // Stufe 4: eigene Warteschlange
+        g_can_rx_q2 = xQueueCreateWithCaps(RX_QUEUE_LEN, sizeof(can_trace_t), MALLOC_CAP_SPIRAM);   // eigene Warteschlange (PSRAM)
         configASSERT(g_can_rx_q2);
         c2->q = g_can_rx_q2;
         c2->shadow = true;
         bus_attach(c2);
         c2->ok = mcp_init(c2);
         s_c2 = c2;
-        // Abnehmer auf Kern 0 wie can_ingest (Stufe 4), Prioritaet wie can_ingest
-        xTaskCreatePinnedToCore(dual_sink_task, "can_dual_sink", 3072, NULL, 6, NULL, 0);
-        ESP_LOGW(TAG, "ZWEIKANAL-TEST: CAN_%d liest mit (Listen Only, eigene Warteschlange -> Abnehmer), %s",
+        // Abnehmer: can_ingest2 (can_trace_view.c, Kern 0, Prioritaet wie can_ingest) - Stufe 6
+        ESP_LOGW(TAG, "ZWEIKANAL-TEST: CAN_%d liest mit (Listen Only, eigene Warteschlange -> eigene Datei), %s",
                  c2->idx, c2->ok ? "Init ok" : "INIT FEHLERHAFT -> wird nicht gelesen");
     }
 #endif

@@ -26,6 +26,7 @@ QueueHandle_t     g_can_rx_q  = NULL;
 QueueHandle_t     g_can_rx_q2 = NULL;      // 16.12.2026: zweiter Kanal - TWAI hat nur einen
 volatile uint32_t g_can_drops = 0;
 volatile uint32_t g_can_hw_ovf = 0;      // beim TWAI-Backend nicht genutzt
+static volatile uint32_t s_tot_drops = 0;   // 17.12.2026: fuer die Abschlusszeile (Clear nullt es nicht)
 static twai_node_handle_t s_node = NULL;
 static volatile uint32_t s_bus_errs     = 0;   // Bus-Fehler (on_error-Callback)
 static volatile uint32_t s_last_err_val = 0;   // letzte Fehler-Flags
@@ -55,6 +56,7 @@ static IRAM_ATTR bool on_rx_done(twai_node_handle_t node,
         BaseType_t hp = pdFALSE;
         if (xQueueSendFromISR(g_can_rx_q, &e, &hp) != pdTRUE) {
             g_can_drops++;          // Queue voll -> sichtbar verlieren, nicht still
+            s_tot_drops++;          // 17.12.2026: fortlaufend (Clear nullt nur g_can_drops)
         }
         return hp == pdTRUE;
     }
@@ -145,5 +147,10 @@ void can_tracer_set_channel(int ch) { (void)ch; }
 int  can_tracer_get_channel(void)   { return 0; }
 bool can_tracer_channel_ok(void)    { return true; }
 const char *can_tracer_channel_desc(void) { return "on-board (TWAI)"; }
+// 17.12.2026 Stufe 6: TWAI hat nur einen Kanal
+int  can_tracer_dual_channel(void) { return -1; }
+const char *can_tracer_channel_name(int ch) { (void)ch; return "on-board (TWAI)"; }
+void can_tracer_loss_counts(int ch, uint32_t *hw_ovf, uint32_t *q_drops) { (void)ch; *hw_ovf = 0; *q_drops = s_tot_drops; }
+void can_tracer_dual_seen(const can_trace_t *e) { (void)e; }
 
 #endif // !USE_MCP2518FD

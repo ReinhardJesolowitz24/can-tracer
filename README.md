@@ -18,10 +18,10 @@ recording, so a gap in the trace never looks like a quiet bus.
 
 ## Features
 
-- **Gap-free recording to microSD** (`CAN_nnnn.CSV`), hardware timestamps from the CAN controller,
+- **Gap-free recording to microSD** (`C0_nnnn.CSV` / `C1_nnnn.CSV`), hardware timestamps from the CAN controller,
   every lost frame is marked in the file.
 - **Event trace**: a DBC signal crossing a threshold writes the frames from *n* seconds before to
-  *n* seconds after the event into its own file (`EVT_nnnn.CSV`).
+  *n* seconds after the event into its own file (`E0_nnnn.CSV` / `E1_nnnn.CSV`).
 - **Live view** on the display: message list with rates, raw hex or decoded DBC signals.
 - **Read-only web page** over Wi-Fi: live messages and signals, download of the recordings.
 - **Listen-only by default.** The tracer never sends on the bus unless the optional active mode is
@@ -334,8 +334,16 @@ network management of that ECU.
 
 | File | Written when | Content |
 |---|---|---|
-| `CAN_nnnn.CSV` | REC is on; a new file every 1 GiB | all frames of the active channel |
-| `EVT_nnnn.CSV` | EVT is armed and the trigger fires | frames from `pre_s` before to `post_s` after the event |
+| `Cn_nnnn.CSV` | REC is on; a new file every 1 GiB | all frames of channel CAN_*n* (`C0_` = CAN_0, `C1_` = CAN_1) |
+| `En_nnnn.CSV` | EVT is armed and the trigger in the profile of CAN_*n* fires | frames of that channel from `pre_s` before to `post_s` after the event |
+
+- **Numbering:** REC starts with the lowest number *nnnn* for which both `C0_nnnn.CSV` and
+  `C1_nnnn.CSV` are free, also when only one channel is recorded. A number therefore stands for one
+  recording; with two channels (dual-channel test, see below) both files have the same number. Event
+  files are numbered per channel. Existing files are never overwritten.
+- While an event file is being written it is called `En_nnnn.TMP`; it is renamed to `.CSV` when complete.
+- Firmware up to v0.1.3 wrote `CAN_nnnn.CSV` and `EVT_nnnn.CSV`. These files are still listed, can be
+  downloaded and are removed by "Delete all logs".
 
 Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
 
@@ -414,7 +422,7 @@ recording stopped. Entries contain only causes and numbers, never CAN data. Read
 | `entries[].code` | numeric detail: `errno`, ESP-IDF error code, reset reason, Wi-Fi reason or channel |
 | `entries[].count` | how often the same message occurred in this start (`t_ms` first, `last_t_ms` last time, ms since start) |
 | `entries[].time` | local time of the first occurrence if NTP time was available, otherwise `null` |
-| `entries[].txt` | short description, e.g. `REC CAN_0003.CSV aborted: write failed (I/O error)` |
+| `entries[].txt` | short description, e.g. `REC C0_0003.CSV aborted: write failed (I/O error)` |
 
 The memory is not written to the SD card: it must also work when the card is the problem.
 
@@ -458,21 +466,29 @@ firmware; `build_sdt`, `build_vt`, `build_evt`, `build_flood`, `build_swts`, `bu
 software timestamps, DBC parser comparison, dual-channel receive test, bus flood test with dual-channel
 receive).
 
-The **dual-channel receive test** (`build_dual`, `build_flood_dual`) prepares recording both HAT channels
-at the same time. The selected channel records as usual; the other MCP2518FD receives in listen-only
+The **dual-channel test** (`build_dual`, `build_flood_dual`) records both HAT channels at the same time.
+The selected channel works as usual (display, REC, EVT); the other MCP2518FD receives in listen-only
 mode. Its frames go through their own receive queue (each channel has one, so a flood on one bus cannot
-push out frames of the other) to a task that only counts and checks them, they are not recorded yet.
-With both channels on the same bus, both counters must match (plus the keep-alive frames the active
-channel sends, which only the other chip receives). The counters are shown in `/api/ids` as `dual`
+push out frames of the other) and their own 8 MB SD buffer into their own file: REC writes
+`C0_nnnn.CSV` and `C1_nnnn.CSV` with the same number, each with its own header (channel, profile
+`Cn.CFG`) and closing line with the losses of that channel. EVT arms the trigger of each channel from its
+own profile and writes `E0_nnnn.CSV` / `E1_nnnn.CSV`; a channel whose profile has no `[event]` section
+takes no part. The display still shows only the selected channel. With both channels on the same bus,
+both files must contain the same frames (plus the keep-alive frames the active channel sends, which only
+the other chip receives). The receive counters of the second channel are shown in `/api/ids` as `dual`
 (`rx` frames read, `q_rx` taken from the queue, `q_drops` dropped because the queue was full,
 `q_marked` sum of the loss marks carried by the frames - must equal `q_drops` -, `q_bad` frames with the
-wrong channel or a timestamp going backwards - must stay 0). Recordings are marked `DUAL TEST` in the
-header, and channel switching is blocked.
+wrong channel or a timestamp going backwards - must stay 0); its recording as `log1`, its event trace as
+`evt.ch[n]`. Recordings are marked `DUAL TEST` in the header, and channel switching is blocked.
 
 Task layout: `mcp_rx` (reads the chips, highest priority) runs alone on core 1; `can_ingest` (frames into
 the display model, event ring buffer and the SD stream buffer) runs on core 0 together with the display
+(in the dual-channel test `can_ingest2` does the same for the second channel, without the display)
 and WLAN. Up to firmware 1b8ba5b both shared core 1, and reading two chips left too little time for
-`can_ingest` during floods.
+`can_ingest` during floods. Each receive queue holds 1600 frames (125 KB in PSRAM; up to v0.1.3 256 frames
+in internal RAM), enough for ~230 ms at ~6850 frames/s. In the dual-channel test the two 20 KB queues in
+internal RAM had left only ~1 KB of DMA-capable internal memory; an SD write then failed with an I/O error
+while the web server was answering a request.
 
 The **bus flood test** (`build_flood`) is meant as a regression test before a release. On a bench where
 the tracer is the only node besides the ECU that acknowledges frames, switch the active mode on: the
@@ -480,9 +496,13 @@ test firmware then switches it off for 0.3–4 s and on again for 4–10 s at ra
 ECU repeats the frame it was sending because nobody acknowledges it (~3600–6850 frames/s at
 500 kbit/s, depending on the frame length). Record with REC and check the file with the tools below:
 every loss must be marked. On the test bench all floods (up to ~6850 frames/s) were recorded without
-loss; with `build_flood_dual` (both chips through their own queues) a 30-minute run with ~200 floods up
+loss. With `build_flood_dual` and the receive queues of 256 frames a 30-minute run with ~200 floods up
 to ~6850 frames/s lost 27 frames on the recording channel in a single flood (marked) and none on the
-other channel. Every switch appears as a `# MODE:` line; pauses directly before such a line are the ECU
+other channel; with 1600 frames per queue a 38-minute run with 254 floods up to ~6800 frames/s and 509
+switches lost nothing on either channel (both files written, all event files of both channels contained
+in the recording of their channel). Both files contain the same frames except the keep-alive frames
+(received only by the other chip) and the frames sent while the switching controller was not receiving
+(1–2 ms when switching on, seen only by the other chip). Every switch appears as a `# MODE:` line; pauses directly before such a line are the ECU
 going silent without acknowledgement, and a pause of up to 250 ms within the first lines after "active
 mode on" is the ECU resuming its schedule after the flood (measured ~120 ms). `check_losses.py` does not
 count either as a loss. The test firmware adds a measurement
@@ -504,9 +524,10 @@ library only). Each ends with a `VERDICT:` line and returns exit code 0 only if 
 
 | Script | Checks | Verdict |
 |---|---|---|
-| `check_trace.py F:\CAN_0004.CSV` | completeness: lines, broken lines, rate, gaps, loss markers, closing line | `COMPLETE` / `LOSSES` / `UNVERIFIED` |
-| `check_losses.py F:\CAN_0004.CSV [F:\EVT_0001.CSV ...]` | every gap > 20 ms has a loss marker (or an active mode switch) and every marker has a matching gap (assumes a periodic bus) | `PASSED` / `FAILED` |
-| `check_timestamps.py F:\CAN_0004.CSV [--bitrate 500000]` | no two frames closer than the previous frame lasts, no time going backwards | `PHYSICALLY PLAUSIBLE` / `TIMESTAMP ERRORS` |
+| `check_trace.py F:\C0_0004.CSV` | completeness: lines, broken lines, rate, gaps, loss markers, closing line | `COMPLETE` / `LOSSES` / `UNVERIFIED` |
+| `check_losses.py F:\C0_0004.CSV [F:\E0_0001.CSV ...]` | every gap > 20 ms has a loss marker (or an active mode switch) and every marker has a matching gap (assumes a periodic bus) | `PASSED` / `FAILED` |
+| `check_losses.py F:\C1_0004.CSV --modes-from F:\C0_0004.CSV` | dual-channel test with both channels on the **same** bus: the listening channel's file has no `# MODE:` lines, so its pauses are explained by the pauses of the partner file that end at an active mode switch | `PASSED` / `FAILED` |
+| `check_timestamps.py F:\C0_0004.CSV [--bitrate 500000]` | no two frames closer than the previous frame lasts, no time going backwards | `PHYSICALLY PLAUSIBLE` / `TIMESTAMP ERRORS` |
 | `check_fw.ps1 -Ip <address>` | which build directory matches the firmware running on the tracer (over Wi-Fi) | – |
 
 The tools read recordings with English comment lines and with the German ones of firmware before

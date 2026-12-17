@@ -1,6 +1,6 @@
 """Checks a CAN tracer recording (CAN_nnnn.CSV) for completeness. Prints NO CAN content.
 
-Usage:  python check_trace.py F:\\CAN_0025.CSV [more files ...]
+Usage:  python check_trace.py F:\\C0_0025.CSV [more files ...]
 
 Reports: lines, broken lines, time going backwards, rate, gaps > 12 ms, the loss markers written by
 the firmware ("# LOSS: ..."), the number of active mode switches ("# MODE: ...") and the closing line

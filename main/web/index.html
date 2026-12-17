@@ -187,7 +187,7 @@ async function ladeLogs() {
     const files = j.files.sort((a, b) => b.name.localeCompare(a.name));   // neueste zuerst
     let h = "";
     for (const f of files) {
-      const laeuft = j.active === f.name;
+      const laeuft = j.active === f.name || j.active1 === f.name;   // active1: second channel (dual)
       h += `<tr><td class="mono">${esc(f.name)}</td><td class="num">${groesse(f.size)}</td><td>` +
            (laeuft ? `<span class="rec">recording</span>`
                    : `<a href="/log/${encodeURIComponent(f.name)}" download>download</a>`) + `</td></tr>`;

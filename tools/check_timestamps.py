@@ -1,6 +1,6 @@
 """Physical plausibility of the timestamps in a recording (for hardware timestamps). No CAN content.
 
-Usage:  python check_timestamps.py F:\\CAN_0001.CSV [more files ...] [--bitrate 500000]
+Usage:  python check_timestamps.py F:\\C0_0001.CSV [more files ...] [--bitrate 500000]
 
 Physics: timestamp = start of frame (SOF). The next frame can start at the earliest when the previous
 one has ended: Classic frame without stuffing = 44 bits (11-bit ID) or 64 bits (29-bit ID) + 8 per

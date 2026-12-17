@@ -1,4 +1,4 @@
-// Gemeinsamer SD-Schreibweg (10.12.2026) fuer REC-Trace (CAN_xxxx.CSV) und Event-Trace (EVT_xxxx.CSV)
+// Gemeinsamer SD-Schreibweg (10.12.2026) fuer REC-Trace (Cn_xxxx.CSV) und Event-Trace (En_xxxx.CSV)
 // sowie gemeinsame Zeilenformatierung (beide Dateiarten haben garantiert dasselbe Zeilenformat).
 //
 // Warum: fopen/fwrite uebergaben dem SD-Treiber Quellen ohne passende Ausrichtung -> JEDER 512-B-Sektor

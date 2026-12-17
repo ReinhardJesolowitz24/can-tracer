@@ -74,11 +74,16 @@ void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail);
 
 // --- 16.12.2026 Zweikanal-Test (nur Build-Ordner build_dual / build_flood_dual, main/CMakeLists.txt):
 //     der andere Chip empfaengt parallel im Listen Only mit. Seine Frames laufen (Stufe 4) ueber die eigene
-//     Warteschlange g_can_rx_q2 zu einem zaehlenden Abnehmer (noch nicht in Datei/Anzeige).
-//     Kanalwechsel ist dabei gesperrt.
+//     Warteschlange g_can_rx_q2; seit Stufe 6 (17.12.2026) schreibt can_ingest2 sie in eine eigene Datei
+//     (Cn_dddd.CSV, gleiche Nummer wie die des gewaehlten Kanals) und in einen eigenen Event-Trace (En_dddd.CSV).
+//     Anzeige weiter nur gewaehlter Kanal (Stufe 7). Kanalwechsel ist dabei gesperrt.
 #ifndef CT_DUAL_TEST
 #define CT_DUAL_TEST 0
 #endif
+int  can_tracer_dual_channel(void);                      // mitlesender Kanal, -1 = keiner
+const char *can_tracer_channel_name(int ch);             // "CAN_0"/"CAN_1" fuer Dateikoepfe (TWAI: on-board)
+void can_tracer_loss_counts(int ch, uint32_t *hw_ovf, uint32_t *q_drops);   // Verlustzaehler je Kanal
+void can_tracer_dual_seen(const can_trace_t *e);         // can_ingest2: entnommenen Frame pruefen/zaehlen
 
 // --- Diagnose fuer WLAN (/api/ids), 08.12.2026: Werte der 1-s-Diagnose (kein SPI-Zugriff im Aufrufer)
 typedef struct {

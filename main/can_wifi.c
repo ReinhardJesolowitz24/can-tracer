@@ -218,13 +218,19 @@ static esp_err_t ids_get(httpd_req_t *req)
                            ",\"q_drops\":%" PRIu32 ",\"q_rx\":%" PRIu64 ",\"q_marked\":%" PRIu64 ",\"q_bad\":%" PRIu32 "}",
                        d.ch2, d.ok2 ? "true" : "false", d.rx2, d.ovf2, d.ts_err2_us,
                        d.q2_drops, d.q2_rx, d.q2_marked, d.q2_bad);
-        can_log_stats_t ls; can_log_get_stats(&ls);
-        out_printf(&o, ",\"log\":{\"lines\":%" PRIu64 ",\"drops\":%" PRIu32 ",\"wr_err\":%" PRIu32
-                       ",\"max_wr_ms\":%" PRIu32 ",\"max_wr_at_s\":%" PRIu32
-                       ",\"parts\":%" PRIu32 ",\"file_bytes\":%" PRIu32
-                       ",\"sb_size\":%" PRIu32 ",\"sb_max\":%" PRIu32 ",\"sb_now\":%" PRIu32 "}",
-                   ls.lines, ls.drops, ls.wr_err, ls.max_wr_ms, ls.max_wr_at_s,
-                   ls.parts, ls.file_bytes, ls.sb_size, ls.sb_max, ls.sb_now);
+        // 17.12.2026 Stufe 6: "log" = Aufnahme des gewaehlten Kanals, "log1" = mitlesender Kanal (nur Zweikanal)
+        for (int s = 0; s < 2; s++) {
+            can_log_stats_t ls;
+            if (!can_log_get_stats(s, &ls)) continue;
+            out_printf(&o, ",\"%s\":{\"ch\":%d,\"on\":%s,\"file\":", s ? "log1" : "log", ls.ch, ls.on ? "true" : "false");
+            if (ls.name[0]) out_jstr(&o, ls.name); else out_printf(&o, "null");
+            out_printf(&o, ",\"lines\":%" PRIu64 ",\"drops\":%" PRIu32 ",\"wr_err\":%" PRIu32
+                           ",\"max_wr_ms\":%" PRIu32 ",\"max_wr_at_s\":%" PRIu32
+                           ",\"parts\":%" PRIu32 ",\"file_bytes\":%" PRIu32
+                           ",\"sb_size\":%" PRIu32 ",\"sb_max\":%" PRIu32 ",\"sb_now\":%" PRIu32 "}",
+                       ls.lines, ls.drops, ls.wr_err, ls.max_wr_ms, ls.max_wr_at_s,
+                       ls.parts, ls.file_bytes, ls.sb_size, ls.sb_max, ls.sb_now);
+        }
         {
             uint32_t gf, gr;
             can_gui_get_stats(&gf, &gr);
@@ -322,11 +328,22 @@ static esp_err_t ids_get(httpd_req_t *req)
             out_printf(&o, "}");
         }
         // 11.12.2026: Event-Trace-Bilanz (Testversion B: auto = automatische Events, davon ignoriert)
+        // 17.12.2026 Stufe 6: Summe + je Kanal (ch[n] = Event-Trace von CAN_n, Dateien En_dddd.CSV)
         can_evt_status_t ev; can_evt_get_status(&ev);
         uint32_t et_a, et_b, et_m; can_evt_test_stats(&et_a, &et_b, &et_m);
         out_printf(&o, ",\"evt\":{\"on\":%s,\"busy\":%s,\"files\":%" PRIu32 ",\"ignored\":%" PRIu32
-                       ",\"auto\":%" PRIu32 ",\"ign_busy\":%" PRIu32 ",\"ign_max\":%" PRIu32 "}",
+                       ",\"auto\":%" PRIu32 ",\"ign_busy\":%" PRIu32 ",\"ign_max\":%" PRIu32 ",\"ch\":[",
                    ev.on ? "true" : "false", ev.busy ? "true" : "false", ev.files, ev.ignored, et_a, et_b, et_m);
+        for (int c = 0; c < CAN_CH_COUNT; c++) {
+            can_evt_status_t ec; can_evt_get_status_ch(c, &ec);
+            out_printf(&o, "%s{\"avail\":%s,\"on\":%s,\"armed\":%s,\"busy\":%s,\"files\":%" PRIu32
+                           ",\"ignored\":%" PRIu32 ",\"last\":", c ? "," : "", ec.avail ? "true" : "false",
+                       ec.on ? "true" : "false", ec.armed ? "true" : "false", ec.busy ? "true" : "false",
+                       ec.files, ec.ignored);
+            if (ec.name[0]) out_jstr(&o, ec.name); else out_printf(&o, "null");
+            out_printf(&o, "}");
+        }
+        out_printf(&o, "]}");
     }
     out_printf(&o, ",\"can\":%d,\"active\":%s,\"n\":%d,\"ids\":[", can_tracer_get_channel(),
                can_tracer_get_active() ? "true" : "false", n);
@@ -382,14 +399,13 @@ static esp_err_t frame_get(httpd_req_t *req)
 }
 
 // ---------- SD-Aufzeichnungen (nur lesen/herunterladen, kein Loeschen) ----------
-// Erlaubt sind nur die vom Tracer erzeugten Namen CAN_dddd.CSV (Logger) und EVT_dddd.CSV
-// (Event-Trace; solange in Arbeit heisst die Datei .TMP und ist hier unsichtbar) -> kein Pfad-Trick.
+// Erlaubt sind nur die vom Tracer erzeugten Namen Cn_dddd.CSV (Logger) und En_dddd.CSV (Event-Trace),
+// n = Kanal (seit Stufe 6), sowie die alten CAN_dddd.CSV / EVT_dddd.CSV. Ein Event-Trace in Arbeit heisst
+// .TMP und ist hier unsichtbar -> kein Pfad-Trick.
 static bool log_name_ok(const char *n)
 {
-    if (strlen(n) != 12 || (strncmp(n, "CAN_", 4) != 0 && strncmp(n, "EVT_", 4) != 0) ||
-        strcmp(n + 8, ".CSV") != 0) return false;
-    for (int i = 4; i < 8; i++) if (n[i] < '0' || n[i] > '9') return false;
-    return true;
+    int k = can_log_file_kind(n);
+    return k == 1 || k == 2;
 }
 
 // GET /api/logs : Dateiliste + Kartenbelegung
@@ -409,6 +425,13 @@ static esp_err_t logs_get(httpd_req_t *req)
     out_printf(&o, "{\"mounted\":true,\"total_mb\":%" PRIu64 ",\"free_mb\":%" PRIu64 ",\"active\":",
                total >> 20, free_b >> 20);
     if (rec) out_jstr(&o, active); else out_printf(&o, "null");
+    {   // 17.12.2026 Stufe 6: laufende Datei des mitlesenden Kanals (nur Zweikanal)
+        can_log_stats_t l1;
+        if (can_log_get_stats(1, &l1)) {
+            out_printf(&o, ",\"active1\":");
+            if (l1.on && l1.name[0]) out_jstr(&o, l1.name); else out_printf(&o, "null");
+        }
+    }
     out_printf(&o, ",\"files\":[");
 
     DIR *d = opendir(BSP_SD_MOUNT_POINT);
@@ -433,7 +456,7 @@ static esp_err_t logs_get(httpd_req_t *req)
     return send_json(req, &o);
 }
 
-// GET /log/CAN_0001.CSV : Datei herunterladen (in 16-KB-Bloecken)
+// GET /log/C0_0001.CSV : Datei herunterladen (in 16-KB-Bloecken)
 #define DL_BLOCK (16 * 1024)
 static esp_err_t log_download(httpd_req_t *req)
 {
@@ -444,8 +467,7 @@ static esp_err_t log_download(httpd_req_t *req)
     memcpy(name, p, n); name[n] = '\0';
     if (!log_name_ok(name)) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "unknown file"); return ESP_FAIL; }
 
-    char active[16];
-    if (can_log_active_name(active, sizeof(active)) && strcmp(active, name) == 0) {
+    if (can_log_is_active(name)) {               // 17.12.2026 Stufe 6: auch die Datei des mitlesenden Kanals
         httpd_resp_set_status(req, "409 Conflict");
         httpd_resp_sendstr(req, "recording still running - stop Log on the tracer first");
         return ESP_FAIL;

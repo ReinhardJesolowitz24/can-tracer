@@ -70,58 +70,88 @@ static volatile bool s_phys = true;        // Daten-Spalte: true = DBC-Werte (we
 // 10.12.2026: 128 KB -> 8 MB. SD-Karte stockt gelegentlich (gemessen bis 2,2 s, Karten-GC); 128 KB
 // ueberbrueckten bei dichtem CAN-FD-Bus (~300 KB/s) nur ~0,4 s, 8 MB ~27 s. Prioritaet: Trace
 // lueckenlos vor Bildrate. PSRAM hatte ~25 MB frei.
+// 17.12.2026 Stufe 6: je Aufnahmeweg ("Slot") ein eigener 8-MB-Puffer. Slot 0 = gewaehlter Kanal
+// (g_can_rx_q -> can_ingest), Slot 1 = mitlesender Kanal im Zweikanal-Betrieb (g_can_rx_q2 -> can_ingest2).
+// Einkanalig gibt es nur Slot 0 (kein zweiter Puffer belegt).
 #if CT_VERLUST_TEST
 #define LOG_SB_SIZE  VT_SB_SIZE             // Verlust-Test: absichtlich zu klein (can_vt.h)
 #else
 #define LOG_SB_SIZE  (8u * 1024u * 1024u)
 #endif
-static StreamBufferHandle_t s_log_sb   = NULL;
-static volatile uint32_t s_log_sb_max  = 0;       // hoechster Fuellstand in der laufenden Aufnahme [B]
-static volatile bool     s_want_log    = false;   // Button-Wunsch
-static volatile bool     s_logging     = false;   // tatsaechlich aktiv
-// 10.12.2026: Frame-Zeilen seit REC-Start, 64 Bit (32 Bit: Ueberlauf nach ~54 Tagen bei 917/s -> falsche
-// Abschlusszeile). Schreiber nur logger_task; Zugriff aus anderen Tasks nur ueber log_lines_get()
-// (64-Bit-Zugriff auf dem 32-Bit-Kern nicht atomar). VERLUST-/Kommentarzeilen zaehlen NICHT mit.
-static volatile uint64_t s_log_lines   = 0;
-static portMUX_TYPE      s_cnt_mux     = portMUX_INITIALIZER_UNLOCKED;
-static uint64_t log_lines_get(void)
-{
-    taskENTER_CRITICAL(&s_cnt_mux);
-    uint64_t v = s_log_lines;
-    taskEXIT_CRITICAL(&s_cnt_mux);
-    return v;
-}
-static void log_lines_set(uint64_t v)
-{
-    taskENTER_CRITICAL(&s_cnt_mux);
-    s_log_lines = v;
-    taskEXIT_CRITICAL(&s_cnt_mux);
-}
-static volatile uint32_t s_log_drops   = 0;       // Stream-Buffer voll
-static volatile uint32_t s_log_wr_err  = 0;       // Schreibfehler seit Start (Aufnahme bricht dann ab)
-static volatile uint32_t s_log_max_wr_ms   = 0;   // laengste fwrite(+fsync)-Dauer seit Start
-static volatile uint32_t s_log_max_wr_at_s = 0;   // ... bei Uptime [s]
-static char              s_log_path[80];
 // 09.12.2026: automatischer Dateiwechsel. FAT32 erlaubt max. 4 GB je Datei (Nachtlauf: 38 KB/s ->
 // nach ~31 h Schreibfehler + REC-Abbruch). Ab LOG_ROTATE_BYTES wird an einer Zeilengrenze nahtlos
-// in die naechste freie CAN_xxxx.CSV gewechselt (Stream-Buffer puffert waehrenddessen).
+// in die naechste freie Datei gewechselt (Stream-Buffer puffert waehrenddessen).
 #if CT_EVT_TEST
 #define LOG_ROTATE_BYTES  (16u * 1024u * 1024u)     // EVT-Test: viele Dateiwechsel (~alle 7 min), can_evt_test.h
 #else
 #define LOG_ROTATE_BYTES  (1024u * 1024u * 1024u)   // 1 GiB
 #endif
-static sdw_t              s_lw = { .fd = -1 };      // Schreiber der Aufnahmedatei (s_lw.bytes = Dateigroesse)
-static volatile uint32_t  s_log_parts = 0;          // Dateiwechsel in dieser Aufnahme
+#define LOG_SLOTS 2
+// Uhrzeit-Nachtrag + MODE-Zeile + VERLUST-Zeilen + Frame-Zeile, EIN Send (+ 2 Messzeilen Flut-Testfirmware)
+#define LOG_MK_SIZE (128 + 200 + (CT_FLOOD_TEST ? 2 * 256 : 0) + 400 + 256)
 
-// 11.12.2026: nachgereichte Uhrzeit. Hatte der Dateikopf noch keine NTP-Zeit (REC kurz nach dem Einschalten),
-// formatiert logger_task sie, sobald NTP da ist, nach s_uhr_line; ingest_task setzt die Zeile EINMAL vor die
-// naechste Frame-Zeile (gleicher Send -> nie zwischen VERLUST-Vermerk und zugehoeriger Zeile):
-//   "# Time 2026-12-11 08:49:30.123 CET (NTP) at time_s=12.345678"   (bis 14.12.2026: "# Uhrzeit ... bei ...")
-// Damit ist jede Zeile der Datei auf Uhrzeit umrechenbar. Uebergabe: logger schreibt Text, dann
-// s_uhr_ready (release); ingest liest ready (acquire), sendet, setzt s_uhr_done.
-static char               s_uhr_line[128];
-static volatile bool      s_uhr_ready = false;     // Text liegt bereit (logger -> ingest)
-static volatile bool      s_uhr_done  = true;      // Datei hat NTP-Uhrzeit (Kopf oder Nachtrag)
+// 17.12.2026 Stufe 6: Dateinamen Cn_dddd.CSV (n = Kanal), auch einkanalig. Bei REC-Start wird eine Nummer
+// gewaehlt, bei der C0_dddd UND C1_dddd frei sind -> eine Nummer = ein Aufnahmepaar (bis v0.1.3: CAN_dddd.CSV,
+// diese Dateien bleiben in Liste/Download/Loeschen sichtbar).
+typedef struct {
+    int                  ch;           // Kanal dieser Aufnahme (bei REC-Start festgelegt, -1 = Slot ungenutzt)
+    int                  num;          // Nummer der offenen Datei
+    StreamBufferHandle_t sb;           // NULL = Slot nicht vorhanden
+    volatile bool        on;           // Slot nimmt an der laufenden Aufnahme teil (Abnehmer schreibt)
+    volatile uint32_t    sb_max;       // hoechster Fuellstand in der laufenden Aufnahme [B]
+    // 10.12.2026: Frame-Zeilen seit REC-Start, 64 Bit (32 Bit: Ueberlauf nach ~54 Tagen bei 917/s -> falsche
+    // Abschlusszeile). Schreiber nur logger_task; Zugriff aus anderen Tasks nur ueber lines_get()
+    // (64-Bit-Zugriff auf dem 32-Bit-Kern nicht atomar). VERLUST-/Kommentarzeilen zaehlen NICHT mit.
+    volatile uint64_t    lines;
+    volatile uint32_t    drops;        // Stream-Buffer voll
+    volatile uint32_t    wr_err;       // Schreibfehler seit Start (Aufnahme bricht dann ab)
+    volatile uint32_t    max_wr_ms;    // laengste fwrite(+fsync)-Dauer seit Start
+    volatile uint32_t    max_wr_at_s;  // ... bei Uptime [s]
+    volatile uint32_t    parts;        // Dateiwechsel in dieser Aufnahme
+    char                 path[80];
+    sdw_t                lw;           // Schreiber der Aufnahmedatei (lw.bytes = Dateigroesse)
+    int64_t              last_sync;
+    uint32_t             ovf0, qd0;    // Zaehlerstaende bei REC-Start (Abschlusszeile)
+    bool                 cl_start, cl_comment;   // count_lines ueber Leseportionen hinweg
+    // 11.12.2026: nachgereichte Uhrzeit. Hatte der Dateikopf noch keine NTP-Zeit (REC kurz nach dem Einschalten),
+    // formatiert logger_task sie, sobald NTP da ist, nach uhr_line; der Abnehmer setzt die Zeile EINMAL vor die
+    // naechste Frame-Zeile (gleicher Send -> nie zwischen VERLUST-Vermerk und zugehoeriger Zeile):
+    //   "# Time 2026-12-11 08:49:30.123 CET (NTP) at time_s=12.345678"   (bis 14.12.2026: "# Uhrzeit ... bei ...")
+    // Uebergabe: logger schreibt Text, dann uhr_ready (release); Abnehmer liest ready (acquire), sendet, setzt uhr_done.
+    char                 uhr_line[128];
+    volatile bool        uhr_ready;    // Text liegt bereit (logger -> Abnehmer)
+    volatile bool        uhr_done;     // Datei hat NTP-Uhrzeit (Kopf oder Nachtrag)
+    // nur Abnehmer (can_ingest bzw. can_ingest2)
+    bool                 lg_prev;
+    uint32_t             pend_q;       // Queue-Verluste, deren Frame-Zeile selbst verworfen wurde
+    bool                 pend_hw;
+    uint8_t              pend_mode;    // 15.12.2026: Umschaltung Aktiv-Modus, Zeile noch nicht geschrieben
+    bool                 pend_multi;
+    uint32_t             sb_lost;      // wegen vollem Stream-Buffer verworfene Zeilen (noch nicht vermerkt)
+    int64_t              sb_t0, sb_t1;
+    char                 mk[LOG_MK_SIZE];
+} log_slot_t;
+static log_slot_t s_ls[LOG_SLOTS] = {
+    { .ch = -1, .lw = { .fd = -1 }, .uhr_done = true, .cl_start = true },
+    { .ch = -1, .lw = { .fd = -1 }, .uhr_done = true, .cl_start = true },
+};
+static volatile bool     s_want_log    = false;   // Button-Wunsch
+static volatile bool     s_logging     = false;   // Aufnahme laeuft (mindestens ein Slot)
+static portMUX_TYPE      s_cnt_mux     = portMUX_INITIALIZER_UNLOCKED;
+static uint64_t lines_get(const log_slot_t *ls)
+{
+    taskENTER_CRITICAL(&s_cnt_mux);
+    uint64_t v = ls->lines;
+    taskEXIT_CRITICAL(&s_cnt_mux);
+    return v;
+}
+static void lines_set(log_slot_t *ls, uint64_t v)
+{
+    taskENTER_CRITICAL(&s_cnt_mux);
+    ls->lines = v;
+    taskEXIT_CRITICAL(&s_cnt_mux);
+}
+static uint32_t log_drops_all(void) { return s_ls[0].drops + s_ls[1].drops; }
 
 // 09.12.2026 SD-STRESSTEST (Diagnose: 64-Byte-Bloecke mit veraltetem Inhalt in CAN_0012).
 // 1 = NUR TESTFIRMWARE: Knopf "Log" (Beschriftung SDT/TEST) schreibt statt CAN-Zeilen ein
@@ -129,11 +159,11 @@ static volatile bool      s_uhr_done  = true;      // Datei hat NTP-Uhrzeit (Kop
 // (fwrite, 8-KB-PSRAM-Dateipuffer, fsync alle 2 s, Dateiwechsel 1 GiB). Normalbetrieb: 0!
 // 10.12.2026: nicht mehr hier umstellen - Testfirmware wird separat gebaut (Umgebungsvariable
 // Build-Ordner build_sdt -> CT_SD_STRESS=1, siehe main/CMakeLists.txt; Variante haengt am Ordnernamen).
+// Nur Slot 0.
 #ifndef CT_SD_STRESS
 #define CT_SD_STRESS 0
 #endif
 #if CT_SD_STRESS
-#define LOG_NAME_FMT "%s/SDT_%04d.TXT"
 static uint32_t s_sdt_seq;                          // laufende Musterzeile (auch ueber Dateiwechsel)
 static uint32_t s_sdt_rng = 0x12345678u;
 static uint32_t sdt_rand(void)
@@ -172,20 +202,18 @@ static void sdt_gen_task(void *arg)
     TickType_t last = xTaskGetTickCount();
     for (;;) {
         vTaskDelayUntil(&last, pdMS_TO_TICKS(10));
-        if (!s_logging) { debt = 0; continue; }
+        if (!s_ls[0].on) { debt = 0; continue; }
         debt += per_tick;
         while (debt > 0) {
             size_t r = sdt_fill(gbuf, debt < sizeof(gbuf) ? (debt < 80 ? 80 : debt) : sizeof(gbuf));
             if (r == 0) break;
             // nur ganze Bloecke (wie der Empfang nur ganze Zeilen); voll -> Block fehlt, Pruefer sieht Sprung
-            if (xStreamBufferSpacesAvailable(s_log_sb) >= r) xStreamBufferSend(s_log_sb, gbuf, r, 0);
-            else s_log_drops++;
+            if (xStreamBufferSpacesAvailable(s_ls[0].sb) >= r) xStreamBufferSend(s_ls[0].sb, gbuf, r, 0);
+            else s_ls[0].drops++;
             debt = r >= debt ? 0 : debt - r;
         }
     }
 }
-#else
-#define LOG_NAME_FMT "%s/CAN_%04d.CSV"
 #endif
 static SemaphoreHandle_t s_sd_mtx      = NULL;    // SD-Einbindung (Logger + WLAN-Download)
 static bool              s_sd_mounted  = false;
@@ -242,14 +270,25 @@ void can_log_dl_end(void)
     xSemaphoreGive(s_sd_mtx);
 }
 
-// Vom Tracer erzeugte Dateien: 1 = CAN_dddd.CSV, 2 = EVT_dddd.CSV, 3 = EVT_dddd.TMP, 0 = fremd
-static int log_file_kind(const char *n)
+// Vom Tracer erzeugte Dateien: 1 = Aufnahme (.CSV), 2 = Event-Trace (.CSV), 3 = Event-Trace in Arbeit (.TMP),
+// 0 = fremd. Seit 17.12.2026 (Stufe 6) Cn_dddd.CSV / En_dddd.CSV/.TMP (n = Kanal 0/1), bis v0.1.3
+// CAN_dddd.CSV / EVT_dddd.CSV/.TMP.
+int can_log_file_kind(const char *n)
 {
-    if (strlen(n) != 12) return 0;
-    for (int i = 4; i < 8; i++) if (n[i] < '0' || n[i] > '9') return 0;
-    if (strncmp(n, "CAN_", 4) == 0 && strcmp(n + 8, ".CSV") == 0) return 1;
-    if (strncmp(n, "EVT_", 4) == 0 && strcmp(n + 8, ".CSV") == 0) return 2;
-    if (strncmp(n, "EVT_", 4) == 0 && strcmp(n + 8, ".TMP") == 0) return 3;
+    size_t l = strlen(n);
+    if (l == 12) {
+        for (int i = 4; i < 8; i++) if (n[i] < '0' || n[i] > '9') return 0;
+        if (strncmp(n, "CAN_", 4) == 0 && strcmp(n + 8, ".CSV") == 0) return 1;
+        if (strncmp(n, "EVT_", 4) == 0 && strcmp(n + 8, ".CSV") == 0) return 2;
+        if (strncmp(n, "EVT_", 4) == 0 && strcmp(n + 8, ".TMP") == 0) return 3;
+        return 0;
+    }
+    if (l == 11 && (n[1] == '0' || n[1] == '1') && n[2] == '_') {
+        for (int i = 3; i < 7; i++) if (n[i] < '0' || n[i] > '9') return 0;
+        if (n[0] == 'C' && strcmp(n + 7, ".CSV") == 0) return 1;
+        if (n[0] == 'E' && strcmp(n + 7, ".CSV") == 0) return 2;
+        if (n[0] == 'E' && strcmp(n + 7, ".TMP") == 0) return 3;
+    }
     return 0;
 }
 
@@ -273,7 +312,7 @@ static void sd_scan(void)
     if (d) {
         struct dirent *e;
         while ((e = readdir(d)) != NULL) {
-            int k = log_file_kind(e->d_name);
+            int k = can_log_file_kind(e->d_name);
             if (k == 1) nc++; else if (k >= 2) ne++;
         }
         closedir(d);
@@ -304,7 +343,7 @@ static void sd_delete_all(void)
         if (!d) break;
         struct dirent *e;
         while (n < 64 && (e = readdir(d)) != NULL)
-            if (log_file_kind(e->d_name)) strlcpy(names[n++], e->d_name, sizeof(names[0]));
+            if (can_log_file_kind(e->d_name)) strlcpy(names[n++], e->d_name, sizeof(names[0]));
         closedir(d);
         if (n == 0) break;
         int ok_round = 0;
@@ -337,40 +376,153 @@ static void sd_housekeeping(void)
     else if (s_sd_mounted && (s_sd_free_mb < 0 || now - last > 30000000)) { sd_scan(); last = now; }
 }
 
-// Dateiname (ohne Pfad) der laufenden Aufnahme, sonst false
-void can_log_get_stats(can_log_stats_t *s)
+static const char *slot_fname(const log_slot_t *ls)
 {
-    s->lines = log_lines_get(); s->drops = s_log_drops; s->wr_err = s_log_wr_err;
-    s->max_wr_ms = s_log_max_wr_ms; s->max_wr_at_s = s_log_max_wr_at_s;
-    s->parts = s_log_parts; s->file_bytes = s_lw.bytes;
-    s->sb_size = LOG_SB_SIZE; s->sb_max = s_log_sb_max;
-    s->sb_now = s_log_sb ? (uint32_t)xStreamBufferBytesAvailable(s_log_sb) : 0;
+    const char *p = strrchr(ls->path, '/');
+    return p ? p + 1 : ls->path;
 }
 
-bool can_log_active_name(char *buf, size_t n)
+bool can_log_get_stats(int slot, can_log_stats_t *s)
 {
-    if (!s_logging) return false;
-    const char *p = strrchr(s_log_path, '/');
-    strlcpy(buf, p ? p + 1 : s_log_path, n);
+    memset(s, 0, sizeof(*s));
+    if (slot < 0 || slot >= LOG_SLOTS || !s_ls[slot].sb) return false;
+    const log_slot_t *ls = &s_ls[slot];
+    s->ch = ls->ch; s->on = ls->on;
+    s->lines = lines_get(ls); s->drops = ls->drops; s->wr_err = ls->wr_err;
+    s->max_wr_ms = ls->max_wr_ms; s->max_wr_at_s = ls->max_wr_at_s;
+    s->parts = ls->parts; s->file_bytes = ls->lw.bytes;
+    s->sb_size = LOG_SB_SIZE; s->sb_max = ls->sb_max;
+    s->sb_now = (uint32_t)xStreamBufferBytesAvailable(ls->sb);
+    if (ls->on) strlcpy(s->name, slot_fname(ls), sizeof(s->name));
     return true;
 }
 
-// ---- Ingestion-Task: leert die Queue ins Modell (fasst KEIN LVGL an) ----
+// Dateiname (ohne Pfad) der laufenden Aufnahme des gewaehlten Kanals, sonst false
+bool can_log_active_name(char *buf, size_t n)
+{
+    if (!s_logging || !s_ls[0].on) return false;
+    strlcpy(buf, slot_fname(&s_ls[0]), n);
+    return true;
+}
+
+// Datei gehoert zu einer laufenden Aufnahme (auch waehrend des Schliessens) -> nicht herunterladen
+bool can_log_is_active(const char *name)
+{
+    for (int s = 0; s < LOG_SLOTS; s++) {
+        const log_slot_t *ls = &s_ls[s];
+        if ((ls->on || ls->lw.fd >= 0) && strcmp(slot_fname(ls), name) == 0) return true;
+    }
+    return false;
+}
+
+// ---- Abnehmer: CSV-Zeile eines Frames in den Stream-Buffer seines Slots (nicht-blockierend) ----
+// 10.12.2026: Zeilenformat in can_fmt_line (can_sdw.c, schnell, gemeinsam mit EVT-Dateien).
+// 10.12.2026: Verluste stehen als "# LOSS:"-Zeile an der Stelle im Trace (vor der ersten Zeile
+// danach). Fehlt eine Zeile wegen vollem SD-Puffer, wird das mit Anzahl und Zeitbereich vor der
+// naechsten Zeile vermerkt, die wieder Platz hat. Keine LOSS-Zeile = lueckenlos.
+// flood: Messzeilen der Flut-Testfirmware (nur Slot 0, gewaehlter Kanal)
+static void log_frame(log_slot_t *ls, const can_trace_t *e, bool flood)
+{
+    bool rec = ls->on && !CT_SD_STRESS;           // im Stresstest schreibt nur der Mustergenerator
+#if CT_FLOOD_TEST
+    // 15.12.2026: Messzeilen der Flut-Testfirmware (can_flood_test.h), bis zum erfolgreichen Senden hier
+    static char ft_pend[2 * FT_LINE_MAX];
+    static int  ft_n = 0;
+    if (flood && !rec) { ft_take_lines(NULL, 0); ft_n = 0; }   // ohne Aufnahme verwerfen
+#endif
+    (void)flood;
+    if (!rec) { ls->lg_prev = false; return; }
+    if (!ls->lg_prev) {                           // neue Aufnahme
+        ls->lg_prev = true; ls->pend_q = 0; ls->pend_hw = false; ls->sb_lost = 0;
+        ls->pend_mode = CT_MODE_EV_NONE; ls->pend_multi = false;
+    }
+#if CT_FLOOD_TEST
+    // nur am Frame mit der MODE-Markierung abholen (ft_publish laeuft vor dem Lesen dieses Frames) -
+    // sonst koennte die Zeile vor Frames rutschen, die noch vor dem Umschalten gelesen wurden
+    if (flood && ft_n == 0 && (e->mode_ev != CT_MODE_EV_NONE || ls->pend_mode != CT_MODE_EV_NONE))
+        ft_n = ft_take_lines(ft_pend, sizeof(ft_pend));
+#endif
+    ls->pend_q += e->lost_q;
+    ls->pend_hw = ls->pend_hw || e->lost_hw;
+    if (e->mode_ev != CT_MODE_EV_NONE) {          // spaeterer Wechsel gewinnt, frueherer noch offen -> "mehrfach"
+        ls->pend_multi = ls->pend_multi || e->mode_multi || ls->pend_mode != CT_MODE_EV_NONE;
+        ls->pend_mode  = e->mode_ev;
+    }
+    char *mk = ls->mk;
+    int M = 0;
+    bool uhr = __atomic_load_n(&ls->uhr_ready, __ATOMIC_ACQUIRE);
+    if (uhr) {                                    // 11.12.2026: Uhrzeit nachreichen (Text fertig vom logger_task)
+        size_t U = strnlen(ls->uhr_line, sizeof(ls->uhr_line));
+        memcpy(mk, ls->uhr_line, U);
+        M = (int)U;
+    }
+    if (ls->pend_mode != CT_MODE_EV_NONE)         // vor den VERLUST-Zeilen: Verlust beim Umschalten gehoert dazu
+        M += can_fmt_mode(mk + M, 200, ls->pend_mode, ls->pend_multi);
+#if CT_FLOOD_TEST
+    if (flood) {
+        memcpy(mk + M, ft_pend, (size_t)ft_n);    // ft_n <= 2 * FT_LINE_MAX (= reservierter Platz)
+        M += ft_n;
+    }
+#endif
+    if (ls->sb_lost) {
+        M += snprintf(mk + M, LOG_MK_SIZE - M, "# LOSS: %" PRIu32 " lines dropped (SD buffer full), "
+                      "time_s=%lld.%06lld to %lld.%06lld\n", ls->sb_lost,
+                      (long long)(ls->sb_t0 / 1000000), (long long)(ls->sb_t0 % 1000000),
+                      (long long)(ls->sb_t1 / 1000000), (long long)(ls->sb_t1 % 1000000));
+    }
+    const int MK_MARKS = LOG_MK_SIZE - 256;       // alles vor der Frame-Zeile
+    if (M < MK_MARKS - 256) M += can_fmt_lost(mk + M, 256, ls->pend_q, ls->pend_hw);   // gemeinsam mit EVT (can_sdw.c)
+    if (M > MK_MARKS) M = MK_MARKS;               // (nicht erreichbar, max. ~128 + 150 [+ 2 x 230] + 260 Zeichen)
+    // Frame-Zeile direkt hinter die Vermerke (gemeinsames Format mit EVT-Dateien, can_sdw.c)
+    int L = can_fmt_line(mk + M, 256, e);
+    // Nur ganze Zeilen: Stream-Buffer schreibt sonst den passenden Teil -> halbe Zeile im Trace.
+    // Einziger Schreiber je Slot ist sein Abnehmer -> Platzpruefung + Senden ohne Wettlauf.
+    // VERLUST-Zeilen und Frame-Zeile nur gemeinsam in EINEM Send (sonst Vermerk ohne folgende Zeile).
+    if (xStreamBufferSpacesAvailable(ls->sb) >= (size_t)(M + L)) {
+        xStreamBufferSend(ls->sb, mk, M + L, 0);
+        ls->pend_q = 0; ls->pend_hw = false; ls->sb_lost = 0;
+        ls->pend_mode = CT_MODE_EV_NONE; ls->pend_multi = false;
+#if CT_FLOOD_TEST
+        if (flood) ft_n = 0;
+#endif
+        if (uhr) { ls->uhr_done = true; __atomic_store_n(&ls->uhr_ready, false, __ATOMIC_RELEASE); }
+    } else {
+        ls->drops++;
+        if (ls->sb_lost == 0) {
+            ls->sb_t0 = e->ts_us;
+            ct_err_add(CT_ERR_SD, ls->ch, "REC %s: SD buffer full, lines dropped (marked in the file)",
+                       can_tracer_channel_name(ls->ch));
+        }
+        ls->sb_lost++;
+        ls->sb_t1 = e->ts_us;
+    }
+}
+
+// Queue leeren; nach INGEST_SLICE_US Dauerarbeit 1 Tick abgeben.
+// 15.12.2026 (Bus-Flut): Unter Dauerlast wird die Queue nie leer -> der Abnehmer (Prio 6, Kern 0) liefe ohne
+// Pause, der Leerlauf-Task des Kerns kaeme nie dran (Task-Watchdog meldet nach 5 s). Darum nach
+// INGEST_SLICE_US ununterbrochener Arbeit 1 Tick abgeben; die Queue (seit Stufe 6: 1600) puffert das (~5 Frames/ms).
+static void ingest_take(QueueHandle_t q, can_trace_t *e, int64_t *busy_t0)
+{
+    for (;;) {
+        if (xQueueReceive(q, e, 0) != pdTRUE) {
+            *busy_t0 = 0;                         // leer -> normal blockierend warten
+            if (xQueueReceive(q, e, portMAX_DELAY) != pdTRUE) continue;
+        }
+        break;
+    }
+    int64_t now = esp_timer_get_time();
+    if (*busy_t0 == 0) *busy_t0 = now;
+    else if (now - *busy_t0 >= INGEST_SLICE_US) { vTaskDelay(1); *busy_t0 = esp_timer_get_time(); }
+}
+
+// ---- Ingestion-Task (gewaehlter Kanal): leert die Queue ins Modell (fasst KEIN LVGL an) ----
 static void ingest_task(void *arg)
 {
     can_trace_t e;
-    // 15.12.2026 (Bus-Flut): Unter Dauerlast wird die Queue nie leer -> dieser Task (Prio 6, seit 16.12. Kern 0)
-    // liefe ohne Pause, der Leerlauf-Task des Kerns kaeme nie dran (Task-Watchdog meldet nach 5 s). Darum nach
-    // INGEST_SLICE_US ununterbrochener Arbeit 1 Tick abgeben; die Queue (256) puffert das (~5 Frames/ms).
     int64_t busy_t0 = 0;                          // 0 = Queue war zuletzt leer
     for (;;) {
-        if (xQueueReceive(g_can_rx_q, &e, 0) != pdTRUE) {
-            busy_t0 = 0;                          // leer -> normal blockierend warten
-            if (xQueueReceive(g_can_rx_q, &e, portMAX_DELAY) != pdTRUE) continue;
-        }
-        int64_t now = esp_timer_get_time();
-        if (busy_t0 == 0) busy_t0 = now;
-        else if (now - busy_t0 >= INGEST_SLICE_US) { vTaskDelay(1); busy_t0 = esp_timer_get_time(); }
+        ingest_take(g_can_rx_q, &e, &busy_t0);
 #if CT_VERLUST_TEST
         {   // Fehlereinspeisung (can_vt.h): Queue nicht abholen -> laeuft voll, rx_task verwirft
             static int64_t vt_done = -1;
@@ -409,123 +561,89 @@ static void ingest_task(void *arg)
 
         // --- Event-Trace: Ringpuffer (PSRAM) + Triggerpruefung; ohne EVT sofort zurueck ---
         can_evt_on_frame(&e);
+        // --- SD-Logging ---
+        log_frame(&s_ls[0], &e, true);
+    }
+}
 
-        // --- SD-Logging: CSV-Zeile in den Stream-Buffer (nicht-blockierend) ---
-        // 10.12.2026: Zeilenformat in can_fmt_line (can_sdw.c, schnell, gemeinsam mit EVT-Dateien).
-        // 10.12.2026: Verluste stehen als "# VERLUST:"-Zeile an der Stelle im Trace (vor der ersten Zeile
-        // danach). Fehlt eine Zeile wegen vollem SD-Puffer, wird das mit Anzahl und Zeitbereich vor der
-        // naechsten Zeile vermerkt, die wieder Platz hat. Keine VERLUST-Zeile = lueckenlos.
-        static bool     lg_prev  = false;
-        static uint32_t pend_q   = 0;         // Queue-Verluste, deren Frame-Zeile selbst verworfen wurde
-        static bool     pend_hw  = false;
-        static uint8_t  pend_mode  = CT_MODE_EV_NONE;   // 15.12.2026: Umschaltung Aktiv-Modus, Zeile noch nicht geschrieben
-        static bool     pend_multi = false;
-        static uint32_t sb_lost  = 0;         // wegen vollem Stream-Buffer verworfene Zeilen (noch nicht vermerkt)
-        static int64_t  sb_t0 = 0, sb_t1 = 0;
-#if CT_FLOOD_TEST
-        // 15.12.2026: Messzeilen der Flut-Testfirmware (can_flood_test.h), bis zum erfolgreichen Senden hier
-        static char     ft_pend[2 * FT_LINE_MAX];
-        static int      ft_n = 0;
-        if (!(s_logging && !CT_SD_STRESS)) { ft_take_lines(NULL, 0); ft_n = 0; }   // ohne Aufnahme verwerfen
-#endif
-        if (!(s_logging && !CT_SD_STRESS)) lg_prev = false;
-        if (s_logging && !CT_SD_STRESS) {         // im Stresstest schreibt nur der Mustergenerator
-            if (!lg_prev) {                       // neue Aufnahme
-                lg_prev = true; pend_q = 0; pend_hw = false; sb_lost = 0;
-                pend_mode = CT_MODE_EV_NONE; pend_multi = false;
-            }
-#if CT_FLOOD_TEST
-            // nur am Frame mit der MODE-Markierung abholen (ft_publish laeuft vor dem Lesen dieses Frames) -
-            // sonst koennte die Zeile vor Frames rutschen, die noch vor dem Umschalten gelesen wurden
-            if (ft_n == 0 && (e.mode_ev != CT_MODE_EV_NONE || pend_mode != CT_MODE_EV_NONE))
-                ft_n = ft_take_lines(ft_pend, sizeof(ft_pend));
-#endif
-            pend_q += e.lost_q;
-            pend_hw = pend_hw || e.lost_hw;
-            if (e.mode_ev != CT_MODE_EV_NONE) {   // spaeterer Wechsel gewinnt, frueherer noch offen -> "mehrfach"
-                pend_multi = pend_multi || e.mode_multi || pend_mode != CT_MODE_EV_NONE;
-                pend_mode  = e.mode_ev;
-            }
-            // Uhrzeit-Nachtrag + MODE-Zeile + VERLUST-Zeilen + Frame-Zeile, EIN Send (static: Stack schonen)
-            // (+ 2 Messzeilen in der Flut-Testfirmware)
-            static char mk[128 + 200 + (CT_FLOOD_TEST ? 2 * 256 : 0) + 400 + 256];
-            int M = 0;
-            bool uhr = __atomic_load_n(&s_uhr_ready, __ATOMIC_ACQUIRE);
-            if (uhr) {                            // 11.12.2026: Uhrzeit nachreichen (Text fertig vom logger_task)
-                size_t U = strnlen(s_uhr_line, sizeof(s_uhr_line));
-                memcpy(mk, s_uhr_line, U);
-                M = (int)U;
-            }
-            if (pend_mode != CT_MODE_EV_NONE)     // vor den VERLUST-Zeilen: Verlust beim Umschalten gehoert dazu
-                M += can_fmt_mode(mk + M, 200, pend_mode, pend_multi);
-#if CT_FLOOD_TEST
-            memcpy(mk + M, ft_pend, (size_t)ft_n);   // ft_n <= 2 * FT_LINE_MAX (= reservierter Platz)
-            M += ft_n;
-#endif
-            if (sb_lost) {
-                M += snprintf(mk + M, sizeof(mk) - M, "# LOSS: %" PRIu32 " lines dropped (SD buffer full), "
-                              "time_s=%lld.%06lld to %lld.%06lld\n", sb_lost,
-                              (long long)(sb_t0 / 1000000), (long long)(sb_t0 % 1000000),
-                              (long long)(sb_t1 / 1000000), (long long)(sb_t1 % 1000000));
-            }
-            const int MK_MARKS = (int)sizeof(mk) - 256;   // alles vor der Frame-Zeile
-            if (M < MK_MARKS - 256) M += can_fmt_lost(mk + M, 256, pend_q, pend_hw);   // gemeinsam mit EVT (can_sdw.c)
-            if (M > MK_MARKS) M = MK_MARKS;       // (nicht erreichbar, max. ~128 + 150 [+ 2 x 230] + 260 Zeichen)
-            // Frame-Zeile direkt hinter die Vermerke (gemeinsames Format mit EVT-Dateien, can_sdw.c)
-            int L = can_fmt_line(mk + M, 256, &e);
-            // Nur ganze Zeilen: Stream-Buffer schreibt sonst den passenden Teil -> halbe Zeile im Trace.
-            // Einziger Schreiber ist dieser Task -> Platzpruefung + Senden ohne Wettlauf.
-            // VERLUST-Zeilen und Frame-Zeile nur gemeinsam in EINEM Send (sonst Vermerk ohne folgende Zeile).
-            if (xStreamBufferSpacesAvailable(s_log_sb) >= (size_t)(M + L)) {
-                xStreamBufferSend(s_log_sb, mk, M + L, 0);
-                pend_q = 0; pend_hw = false; sb_lost = 0;
-                pend_mode = CT_MODE_EV_NONE; pend_multi = false;
-#if CT_FLOOD_TEST
-                ft_n = 0;
-#endif
-                if (uhr) { s_uhr_done = true; __atomic_store_n(&s_uhr_ready, false, __ATOMIC_RELEASE); }
-            } else {
-                s_log_drops++;
-                if (sb_lost == 0) {
-                    sb_t0 = e.ts_us;
-                    ct_err_add(CT_ERR_SD, 0, "REC: SD buffer full, lines dropped (marked in the file)");
-                }
-                sb_lost++;
-                sb_t1 = e.ts_us;
-            }
-        }
+// 17.12.2026 Stufe 6: Abnehmer des mitlesenden Kanals (nur Zweikanal-Betrieb): eigene Datei + eigener
+// Event-Trace, keine Anzeige (Stufe 7). Kern 0, Prioritaet wie can_ingest.
+static void ingest2_task(void *arg)
+{
+    can_trace_t e;
+    int64_t busy_t0 = 0;
+    for (;;) {
+        ingest_take(g_can_rx_q2, &e, &busy_t0);
+        can_tracer_dual_seen(&e);                 // Pruefzaehler (Kanal, Zeitfolge, Verlustvermerke)
+        can_evt_on_frame(&e);
+        log_frame(&s_ls[1], &e, false);
     }
 }
 
 // ---- 10.12.2026: AUSGERICHTETER SCHREIBWEG (gemeinsamer Baustein can_sdw.c, Begruendung dort) ----
-// Der Logger liest den Stream-Buffer direkt in s_lw.buf und schreibt mit sdw_write_aligned.
+// Der Logger liest den Stream-Buffer direkt in lw.buf und schreibt mit sdw_write_aligned.
 
 // Puffer komplett schreiben + fsync (alle 2 s). Teilsektor am Ende ist ok.
-static bool abuf_flush_sync(void)
+static bool abuf_flush_sync(log_slot_t *ls)
 {
-    if (!sdw_flush(&s_lw)) return false;
-    return fsync(s_lw.fd) == 0;
+    if (!sdw_flush(&ls->lw)) return false;
+    return fsync(ls->lw.fd) == 0;
 }
 
-// Naechste freie CAN_xxxx.CSV suchen, anlegen, Kopfzeilen VOR den Pufferinhalt setzen (bei Dateiwechsel
-// liegt dort der Rest der angebrochenen Zeile). false = kein Name frei / nicht anlegbar.
-// Name wird erst lokal gebaut und dann uebernommen (s_log_path wird parallel vom WLAN gelesen).
-static bool log_open_next(void)
+static void log_path(char *p, size_t n, int ch, int num)
 {
-    char path[sizeof(s_log_path)];
-    bool name_free = false;
-    // 8.3-Dateiname: FATFS ist mit LFN_NONE gebaut, "trace_000.csv" waere ungueltig
-    for (int i = 0; i < 10000 && !name_free; i++) {
-        snprintf(path, sizeof(path), LOG_NAME_FMT, BSP_SD_MOUNT_POINT, i);
-        struct stat st;
-        name_free = (stat(path, &st) != 0);
+#if CT_SD_STRESS
+    (void)ch;
+    snprintf(p, n, "%s/SDT_%04d.TXT", BSP_SD_MOUNT_POINT, num);
+#else
+    snprintf(p, n, "%s/C%d_%04d.CSV", BSP_SD_MOUNT_POINT, ch, num);
+#endif
+}
+
+static bool name_free(int ch, int num)
+{
+    char p[80];
+    log_path(p, sizeof(p), ch, num);
+    struct stat st;
+    return stat(p, &st) != 0;
+}
+
+// REC-Start: kleinste Nummer, bei der C0_dddd UND C1_dddd frei sind (eine Nummer = ein Aufnahmepaar).
+// -1 = alle belegt: NIE eine alte Datei ueberschreiben.
+static int log_first_num(void)
+{
+    for (int n = 0; n < 10000; n++)
+        if (name_free(0, n) && (CT_SD_STRESS || name_free(1, n))) return n;
+    return -1;
+}
+
+// Dateiwechsel: naechste Nummer nach der aktuellen, deren Name frei ist und deren Partnername (anderer Kanal)
+// frei ist oder zur selben Aufnahme gehoert (der andere Slot hat schon gewechselt).
+static int log_next_num(const log_slot_t *ls)
+{
+    const log_slot_t *o = &s_ls[ls == &s_ls[0] ? 1 : 0];
+    int other = 1 - ls->ch;
+    for (int n = ls->num + 1; n < 10000; n++) {
+        if (!name_free(ls->ch, n)) continue;
+        if (CT_SD_STRESS || name_free(other, n) || (o->lw.fd >= 0 && o->ch == other && n <= o->num)) return n;
     }
-    if (!name_free) {                     // alle 10 000 Namen belegt: NIE eine alte Datei ueberschreiben
-        ESP_LOGW("canlog", "alle Namen CAN_0000..9999 belegt -> keine Aufnahme (Logs loeschen)");
-        sd_msg("SD: CAN_0000..9999 all used - delete logs");
-        ct_err_add(CT_ERR_SD, 0, "REC: all file names CAN_0000..9999 used");
+    return -1;
+}
+
+// Datei Nummer num anlegen, Kopfzeilen VOR den Pufferinhalt setzen (bei Dateiwechsel liegt dort der Rest
+// der angebrochenen Zeile). false = kein Name frei / nicht anlegbar.
+// Name wird erst lokal gebaut und dann uebernommen (ls->path wird parallel vom WLAN gelesen).
+static bool log_open(log_slot_t *ls, int num)
+{
+    char path[sizeof(ls->path)];
+    if (num < 0) {                        // alle 10 000 Namen belegt
+        ESP_LOGW("canlog", "alle Dateinummern 0000..9999 belegt -> keine Aufnahme (Logs loeschen)");
+        sd_msg("SD: file numbers 0000..9999 all used - delete logs");
+        ct_err_add(CT_ERR_SD, 0, "REC: all file numbers 0000..9999 used");
         return false;
     }
+    // 8.3-Dateiname: FATFS ist mit LFN_NONE gebaut
+    log_path(path, sizeof(path), ls->ch, num);
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
         int en = errno;
@@ -546,7 +664,8 @@ static bool log_open_next(void)
     // 14.12.2026: Kommentarzeilen englisch (Pruefwerkzeuge lesen alte deutsche und neue englische Zeilen)
     // 14.12.2026: + Kanal (CAN_0/CAN_1) - waehrend REC gesperrt, gilt also fuer die ganze Datei
     // 16.12.2026: + Firmware-Version und ELF-Kennung (can_fw_desc)
-    // 16.12.2026: + "DUAL TEST " (Zweikanal-Test: zweiter Chip liest mit, in der Datei steht nur der aktive Kanal)
+    // 16.12.2026: + "DUAL TEST " (Zweikanal-Testfirmware)
+    // 17.12.2026 Stufe 6: Kanal und Profil (Cn.CFG) des Slots - im Zweikanal-Betrieb je Datei ein Kanal
     int hlen = snprintf(hdr, sizeof(hdr), "# %s%sStart time %s (%s) at time_s=%lld.%06lld, timestamps %s, "
                         "channel %s, %s, %s\n"
                         "time_s;id;fmt;dlc;data\n",
@@ -554,37 +673,40 @@ static bool log_open_next(void)
                         CT_EVT_TEST ? "EVT TEST " : CT_FLOOD_TEST ? "FLOOD TEST " : "",
                         CT_DUAL_TEST ? "DUAL TEST " : "", uhr,
                         q ? q : "no NTP", (long long)(now_us / 1000000), (long long)(now_us % 1000000),
-                        can_tracer_ts_desc(), can_tracer_channel_desc(), can_fw_desc(),
-                        can_cfg_profile(can_tracer_get_profile())->desc);
+                        can_tracer_ts_desc(), can_tracer_channel_name(ls->ch), can_fw_desc(),
+                        can_cfg_profile(ls->ch)->desc);
     if (hlen < 0) hlen = 0;
     if (hlen > (int)sizeof(hdr) - 1) hlen = sizeof(hdr) - 1;
-    if (s_lw.fill + (size_t)hlen > SDW_BUF_SIZE) {      // (nicht erreichbar: Rest < 1 Zeile)
+    if (ls->lw.fill + (size_t)hlen > SDW_BUF_SIZE) {    // (nicht erreichbar: Rest < 1 Zeile)
         close(fd);
         return false;
     }
-    memmove(s_lw.buf + hlen, s_lw.buf, s_lw.fill);
-    memcpy(s_lw.buf, hdr, hlen);
-    s_lw.fill += hlen;
-    s_uhr_done = q && strcmp(q, "NTP") == 0;          // 11.12.2026: sonst Uhrzeit nachreichen, sobald NTP da
-    s_lw.fd = fd;
-    s_lw.bytes = 0;                                   // Dateiposition (zaehlt geschriebene Bytes)
-    strlcpy(s_log_path, path, sizeof(s_log_path));
-    ESP_LOGI("canlog", "Logging -> %s", s_log_path);
+    memmove(ls->lw.buf + hlen, ls->lw.buf, ls->lw.fill);
+    memcpy(ls->lw.buf, hdr, hlen);
+    ls->lw.fill += hlen;
+    ls->uhr_done = q && strcmp(q, "NTP") == 0;        // 11.12.2026: sonst Uhrzeit nachreichen, sobald NTP da
+    ls->lw.fd = fd;
+    ls->lw.bytes = 0;                                 // Dateiposition (zaehlt geschriebene Bytes)
+    ls->num = num;
+    strlcpy(ls->path, path, sizeof(ls->path));
+    ESP_LOGI("canlog", "Logging -> %s", ls->path);
     return true;
 }
 
 // 10.12.2026: Abschlusszeile jeder Datei mit den Verlusten seit REC-Start (Gesamtbilanz; die einzelnen
-// Stellen stehen als "# VERLUST:"-Zeilen im Trace). Keine Verluste -> "VERLUSTE: keine".
-static uint32_t s_log_ovf0, s_log_qd0;          // Zaehlerstaende bei REC-Start (Logger)
-static bool log_trailer(const char *grund)
+// Stellen stehen als "# LOSS:"-Zeilen im Trace). Keine Verluste -> "LOSSES: none".
+// 17.12.2026 Stufe 6: Zaehler des Kanals dieser Datei
+static bool log_trailer(log_slot_t *ls, const char *grund)
 {
 #if CT_SD_STRESS
     return true;                                // Stresstest: Datei nur Muster (Byte-Pruefung bis zum Ende)
 #endif
-    uint32_t ovf = g_can_hw_ovf >= s_log_ovf0 ? g_can_hw_ovf - s_log_ovf0 : g_can_hw_ovf;   // (Clear nullt)
-    uint32_t qd  = g_can_drops  >= s_log_qd0  ? g_can_drops  - s_log_qd0  : g_can_drops;
-    uint32_t ld  = s_log_drops;
-    uint64_t ln  = s_log_lines;                 // nur logger_task schreibt -> eigener Lesezugriff ok
+    uint32_t ovf_now, qd_now;
+    can_tracer_loss_counts(ls->ch, &ovf_now, &qd_now);
+    uint32_t ovf = ovf_now - ls->ovf0;          // fortlaufende Zaehler (Clear nullt sie nicht)
+    uint32_t qd  = qd_now  - ls->qd0;
+    uint32_t ld  = ls->drops;
+    uint64_t ln  = ls->lines;                   // nur logger_task schreibt -> eigener Lesezugriff ok
     char t[220];
     int n;
     if (ovf == 0 && qd == 0 && ld == 0)
@@ -595,97 +717,218 @@ static bool log_trailer(const char *grund)
                      grund, ln, ovf, qd, ld);
     if (n < 0) return true;
     if (n > (int)sizeof(t) - 1) n = sizeof(t) - 1;
-    return sdw_write_direct(&s_lw, t, (size_t)n);
+    return sdw_write_direct(&ls->lw, t, (size_t)n);
 }
 
 // Datei schliessen (fsync, close). Den Sammelpuffer schreibt der Aufrufer VORHER selbst (beim
 // Dateiwechsel liegt dort der Zeilenrest fuer die naechste Datei!). false = Fehler
-static bool log_close(void)
+static bool log_close(log_slot_t *ls)
 {
-    bool ok = fsync(s_lw.fd) == 0;
-    ok = (close(s_lw.fd) == 0) && ok;
-    s_lw.fd = -1;
+    bool ok = fsync(ls->lw.fd) == 0;
+    ok = (close(ls->lw.fd) == 0) && ok;
+    ls->lw.fd = -1;
     return ok;
 }
 
 // Neue Bytes im Sammelpuffer (ab Position from) zaehlen: nur Frame-Zeilen, keine "#"-Zeilen
-// (VERLUST-Vermerke), damit die Zahl in der Abschlusszeile = Datenzeilen im Trace ist.
+// (LOSS-Vermerke), damit die Zahl in der Abschlusszeile = Datenzeilen im Trace ist.
 // Zustand ueber Aufrufe hinweg (eine Zeile kann auf zwei Leseportionen verteilt sein).
-static bool s_cl_start = true, s_cl_comment = false;
-static void count_lines(size_t from, size_t n)
+static void count_lines(log_slot_t *ls, size_t from, size_t n)
 {
     uint32_t c = 0;
     for (size_t k = from; k < from + n; k++) {
-        char ch = s_lw.buf[k];
-        if (s_cl_start) { s_cl_comment = (ch == '#'); s_cl_start = false; }
-        if (ch == '\n') { if (!s_cl_comment) c++; s_cl_start = true; }
+        char ch = ls->lw.buf[k];
+        if (ls->cl_start) { ls->cl_comment = (ch == '#'); ls->cl_start = false; }
+        if (ch == '\n') { if (!ls->cl_comment) c++; ls->cl_start = true; }
     }
     if (c) {
         taskENTER_CRITICAL(&s_cnt_mux);
-        s_log_lines += c;
+        ls->lines += c;
         taskEXIT_CRITICAL(&s_cnt_mux);
     }
 }
 
-// ---- Logger-Task: Stream-Buffer -> SD-Datei (blockierende SD-Writes hier gekapselt) ----
+// Aufnahme einer Datei sofort beenden (Schreibfehler): Slot raus, Datei zu, REC insgesamt stoppen
+// (die anderen Slots schliesst der normale Stopp mit Abschlusszeile)
+static void slot_abort(log_slot_t *ls, const char *step, int err_no)
+{
+    // Nie still weiter "REC" zeigen, wenn nichts mehr auf der Karte landet:
+    // Aufnahme beenden -> Knopf faellt zurueck, Fehler im Log
+    ls->wr_err++;
+    ESP_LOGE("canlog", "Schreibfehler auf SD (%s, %s) -> Aufnahme %s abgebrochen", step,
+             err_no == -1 ? "0 bytes written" : strerror(err_no), ls->path);
+    ct_err_add(CT_ERR_SD, err_no, "REC %s aborted: %s failed (%s)", slot_fname(ls), step,
+               err_no == -1 ? "0 bytes" : strerror(err_no));
+    ls->on = false;
+    s_want_log = false;
+    if (ls->lw.fd >= 0) { close(ls->lw.fd); ls->lw.fd = -1; }
+    ls->lw.fill = 0;
+}
+
+// REC-Start: Dateien aller beteiligten Slots mit derselben Nummer anlegen. false = nichts aufgenommen.
+static bool rec_start(void)
+{
+    can_log_sd_mount();                       // einmalig, gesperrt (auch vom WLAN-Download genutzt)
+    s_ls[0].ch = can_tracer_get_channel();
+    s_ls[1].ch = s_ls[1].sb ? can_tracer_dual_channel() : -1;
+    int num = log_first_num();
+    for (int s = 0; s < LOG_SLOTS; s++) {
+        log_slot_t *ls = &s_ls[s];
+        if (!ls->sb || ls->ch < 0) continue;
+        ls->lw.fill = 0;
+        if (!log_open(ls, num)) {
+            // schon angelegte Dateien dieser Aufnahme ordentlich schliessen (Kopf + Abschlusszeile)
+            for (int k = 0; k < s; k++) {
+                log_slot_t *o = &s_ls[k];
+                if (o->lw.fd < 0) continue;
+                bool ok = sdw_write(&o->lw, o->lw.fill);
+                o->lw.fill = 0;
+                if (ok) log_trailer(o, "End: REC start failed for the other channel");
+                log_close(o);
+            }
+            return false;
+        }
+    }
+    int64_t now = esp_timer_get_time();
+    for (int s = 0; s < LOG_SLOTS; s++) {
+        log_slot_t *ls = &s_ls[s];
+        if (ls->lw.fd < 0) continue;
+        // 10.12.2026: NICHT xStreamBufferReset - das fuellt bei aktivem configASSERT den ganzen
+        // Puffer (8 MB PSRAM) per memset INNERHALB einer Critical Section -> Kern ~50 ms ohne
+        // Interrupts -> CAN-Chip-FIFO lief bei jedem REC-Start einmal ueber (CAN_0025 Zeile 3).
+        // Stattdessen Altbestand (hoechstens eine Zeile vom letzten Stop) abholen und verwerfen;
+        // Ziel = freier Teil des Sammelpuffers hinter den Kopfzeilen (lw.fill bleibt).
+        while (xStreamBufferReceive(ls->sb, ls->lw.buf + ls->lw.fill, SDW_BUF_SIZE - ls->lw.fill, 0) > 0) { }
+        lines_set(ls, 0); ls->cl_start = true; ls->cl_comment = false;
+        ls->drops = 0; ls->parts = 0; ls->sb_max = 0;
+        can_tracer_loss_counts(ls->ch, &ls->ovf0, &ls->qd0);   // Bezug fuer die Abschlusszeile
+        ls->last_sync = now;
+        ls->on = true;
+    }
+    s_logging = true;
+    return true;
+}
+
+// REC-Stopp: Rest aus den Stream-Buffern holen, Abschlusszeile, schliessen
+static void rec_stop(void)
+{
+    s_logging = false;
+    for (int s = 0; s < LOG_SLOTS; s++) s_ls[s].on = false;
+    for (int s = 0; s < LOG_SLOTS; s++) {
+        log_slot_t *ls = &s_ls[s];
+        if (ls->lw.fd < 0) continue;              // (nach Schreibfehler schon zu)
+        bool ok = true;
+        for (;;) {
+            size_t r = xStreamBufferReceive(ls->sb, ls->lw.buf + ls->lw.fill, SDW_BUF_SIZE - ls->lw.fill, 0);
+            if (r == 0) break;
+            count_lines(ls, ls->lw.fill, r);
+            ls->lw.fill += r;
+            if (ok) ok = sdw_write_aligned(&ls->lw);
+            if (!ok) ls->lw.fill = 0;               // nach Fehler nur noch leeren
+        }
+        if (ok) ok = sdw_write(&ls->lw, ls->lw.fill);    // Rest (Teilsektor am Dateiende ist ok)
+        if (ok) ok = log_trailer(ls, "End: REC stopped");
+        ok = log_close(ls) && ok;
+        if (!ok) {
+            ls->wr_err++;
+            int en = ls->lw.last_err ? ls->lw.last_err : errno;
+            ct_err_add(CT_ERR_SD, en, "REC %s stop: write/close failed (%s)", slot_fname(ls),
+                       en == -1 ? "0 bytes" : strerror(en));
+        }
+        ls->lw.fill = 0;
+        ESP_LOGI("canlog", "Logging %s beendet (%" PRIu64 " Zeilen)%s", slot_fname(ls), (uint64_t)ls->lines,
+                 ok ? "" : " MIT SCHREIBFEHLER");
+    }
+    sd_scan();                                    // Anzeige "SD frei" sofort aktualisieren
+}
+
+// Laufende Aufnahme eines Slots: Stream-Buffer -> Datei (wait_ms = blockierend warten). true = Daten gelesen.
+static bool slot_service(log_slot_t *ls, uint32_t wait_ms)
+{
+    {
+        uint32_t fill = (uint32_t)xStreamBufferBytesAvailable(ls->sb);
+        if (fill > ls->sb_max) ls->sb_max = fill;
+    }
+    // 11.12.2026: Kopf ohne NTP-Zeit und NTP jetzt da -> Uhrzeitzeile fuer den Abnehmer bereitlegen
+    if (!ls->uhr_done && !__atomic_load_n(&ls->uhr_ready, __ATOMIC_ACQUIRE) && can_time_syncs() > 0) {
+        int64_t now_u = esp_timer_get_time();
+        char uhr_t[40];
+        const char *q_u = can_time_format(now_u, uhr_t, sizeof(uhr_t));
+        if (q_u && strcmp(q_u, "NTP") == 0) {
+            snprintf(ls->uhr_line, sizeof(ls->uhr_line), "# Time %s (NTP) at time_s=%lld.%06lld\n", uhr_t,
+                     (long long)(now_u / 1000000), (long long)(now_u % 1000000));
+            __atomic_store_n(&ls->uhr_ready, true, __ATOMIC_RELEASE);
+        }
+    }
+    // Direkt in den Sammelpuffer lesen (Platz >= SDW_CHUNK, da nach jedem Durchlauf ausgerichtet
+    // geschrieben wird und hoechstens < SDW_CHUNK Rest bleibt)
+    size_t r = xStreamBufferReceive(ls->sb, ls->lw.buf + ls->lw.fill, SDW_BUF_SIZE - ls->lw.fill, pdMS_TO_TICKS(wait_ms));
+    count_lines(ls, ls->lw.fill, r);
+    ls->lw.fill += r;
+
+    int64_t t_wr = esp_timer_get_time();
+    bool ok = true;
+    const char *step = "write";               // 17.12.2026: welcher Schritt scheiterte (Fehlerspeicher)
+    int  err_no = 0;
+    ls->lw.last_err = 0;
+    if (ls->lw.bytes + ls->lw.fill >= LOG_ROTATE_BYTES) {
+        step = "file change";
+        // Dateiwechsel: bis einschliesslich letztem '\n' in die alte Datei (keine Zeile ueber zwei
+        // Dateien), Rest bleibt im Puffer und kommt hinter die Kopfzeilen der neuen Datei
+        size_t cut = ls->lw.fill;
+        while (cut > 0 && ls->lw.buf[cut - 1] != '\n') cut--;
+        if (cut > 0) {
+            char old[sizeof(ls->path)];
+            strlcpy(old, ls->path, sizeof(old));
+            ok = sdw_write_aligned(&ls->lw);
+            if (ok) {                         // sdw_write_aligned kann vorn schon geschrieben haben
+                cut = ls->lw.fill;
+                while (cut > 0 && ls->lw.buf[cut - 1] != '\n') cut--;
+                ok = sdw_write(&ls->lw, cut);
+            }
+            // Rest im Puffer gehoert in die NAECHSTE Datei -> Abschlusszeile direkt dahinter ok
+            if (ok) ok = log_trailer(ls, "End: file change, continued in the next CAN file");
+            if (ok) ok = log_close(ls);
+            else if (ls->lw.fd >= 0) { close(ls->lw.fd); ls->lw.fd = -1; }
+            if (ok) ok = log_open(ls, log_next_num(ls));
+            if (ok) {
+                ls->parts++;
+                ESP_LOGI("canlog", "Dateiwechsel %s -> %s (Teil %" PRIu32 ")", old, ls->path, ls->parts + 1);
+            }
+            ls->last_sync = esp_timer_get_time();
+        }
+    }
+    if (ok && ls->lw.fd >= 0) { step = "write"; ok = sdw_write_aligned(&ls->lw); }
+    int64_t now = esp_timer_get_time();
+    if (ok && ls->lw.fd >= 0 && now - ls->last_sync > 2000000) {   // spaetestens alle 2 s alles auf die Karte
+        step = "write+fsync";
+        ok = abuf_flush_sync(ls);
+        ls->last_sync = now;
+    }
+    if (!ok) err_no = ls->lw.last_err ? ls->lw.last_err : errno;
+    // 08.12.2026 Diagnose: laengste Schreib-/fsync-Dauer (Zeitpunkt = Uptime) fuer WLAN
+    uint32_t wr_ms = (uint32_t)((esp_timer_get_time() - t_wr) / 1000);
+    if (wr_ms > ls->max_wr_ms) { ls->max_wr_ms = wr_ms; ls->max_wr_at_s = (uint32_t)(t_wr / 1000000); }
+    if (!ok || ls->lw.fd < 0) slot_abort(ls, step, err_no);
+    return r > 0;
+}
+
+// ---- Logger-Task: Stream-Buffer -> SD-Dateien (blockierende SD-Writes hier gekapselt) ----
 static void logger_task(void *arg)
 {
-    int64_t last_sync = 0;
-    bool buf_ok = sdw_init(&s_lw);                // Sammelpuffer PSRAM, ausgerichtet (Details can_sdw.c)
-    assert(buf_ok);
-    (void)buf_ok;
-
     for (;;) {
-        can_evt_service();                        // Event-Datei schrittweise schreiben (eigene Datei)
+        can_evt_service();                        // Event-Dateien schrittweise schreiben (eigene Dateien)
         sd_housekeeping();                        // SD-Belegung / Loeschen (Anforderungen aus der UI)
         if (s_want_log && !s_logging) {           // Start angefordert
-            can_log_sd_mount();                   // einmalig, gesperrt (auch vom WLAN-Download genutzt)
-            s_lw.fill = 0;
-            if (log_open_next()) {
-                // 10.12.2026: NICHT xStreamBufferReset - das fuellt bei aktivem configASSERT den ganzen
-                // Puffer (8 MB PSRAM) per memset INNERHALB einer Critical Section -> Kern ~50 ms ohne
-                // Interrupts -> CAN-Chip-FIFO lief bei jedem REC-Start einmal ueber (CAN_0025 Zeile 3).
-                // Stattdessen Altbestand (hoechstens eine Zeile vom letzten Stop) abholen und verwerfen;
-                // Ziel = freier Teil des Sammelpuffers hinter den Kopfzeilen (s_lw.fill bleibt).
-                while (xStreamBufferReceive(s_log_sb, s_lw.buf + s_lw.fill, SDW_BUF_SIZE - s_lw.fill, 0) > 0) { }
-                log_lines_set(0); s_cl_start = true; s_cl_comment = false;
-                s_log_drops = 0; s_log_parts = 0; s_log_sb_max = 0;
-                s_log_ovf0 = g_can_hw_ovf; s_log_qd0 = g_can_drops;   // Bezug fuer die Abschlusszeile
-                last_sync = esp_timer_get_time();
-                s_logging = true;
-            } else {
+            if (!rec_start()) {
                 s_want_log = false;               // Fehler -> Button zuruecksetzen
                 continue;
             }
         }
-        if (!s_want_log && s_logging) {           // Stop angefordert: Rest aus dem Stream-Buffer holen
-            s_logging = false;
-            bool ok = true;
-            for (;;) {
-                size_t r = xStreamBufferReceive(s_log_sb, s_lw.buf + s_lw.fill, SDW_BUF_SIZE - s_lw.fill, 0);
-                if (r == 0) break;
-                count_lines(s_lw.fill, r);
-                s_lw.fill += r;
-                if (ok) ok = sdw_write_aligned(&s_lw);
-                if (!ok) s_lw.fill = 0;             // nach Fehler nur noch leeren
-            }
-            if (s_lw.fd >= 0) {
-                if (ok) ok = sdw_write(&s_lw, s_lw.fill);             // Rest (Teilsektor am Dateiende ist ok)
-                if (ok) ok = log_trailer("End: REC stopped");
-                ok = log_close() && ok;
-            }
-            if (!ok) {
-                s_log_wr_err++;
-                int en = s_lw.last_err ? s_lw.last_err : errno;
-                const char *fn = strrchr(s_log_path, '/');
-                ct_err_add(CT_ERR_SD, en, "REC %s stop: write/close failed (%s)", fn ? fn + 1 : s_log_path,
-                           en == -1 ? "0 bytes" : strerror(en));
-            }
-            s_lw.fill = 0;
-            ESP_LOGI("canlog", "Logging beendet (%" PRIu64 " Zeilen)%s", (uint64_t)s_log_lines, ok ? "" : " MIT SCHREIBFEHLER");
-            sd_scan();                            // Anzeige "SD frei" sofort aktualisieren
-        }
-        if (s_logging && s_lw.fd >= 0) {             // Laufender Betrieb
+        if (!s_want_log && s_logging) rec_stop(); // Stop angefordert (auch nach Schreibfehler eines Slots)
+        int n_on = 0;
+        for (int s = 0; s < LOG_SLOTS; s++) if (s_ls[s].on && s_ls[s].lw.fd >= 0) n_on++;
+        if (s_logging && n_on > 0) {              // Laufender Betrieb
 #if CT_SD_STRESS
             {   // kuenstliches SD-Stocken: alle SDT_PAUSE_EVERY_S fuer SDT_PAUSE_S nichts schreiben
                 static int64_t next_pause = 0;
@@ -698,91 +941,19 @@ static void logger_task(void *arg)
             }
 #endif
 #if CT_VERLUST_TEST
-            {   // Fehlereinspeisung (can_vt.h): SD-Stocken nachstellen -> 64-KB-Puffer laeuft voll
+            {   // Fehlereinspeisung (can_vt.h): SD-Stocken nachstellen -> kleiner Puffer laeuft voll
                 static int64_t vt_done = -1;
                 vt_maybe_pause(&vt_done, VT_SD_PHASE_S, VT_SD_PAUSE_MS);
             }
 #endif
-            {
-                uint32_t fill = (uint32_t)xStreamBufferBytesAvailable(s_log_sb);
-                if (fill > s_log_sb_max) s_log_sb_max = fill;
+            // Ein Slot: wie bisher blockierend auf Daten warten (200 ms). Zwei Slots: beide abfragen,
+            // ohne Daten kurz schlafen (10 ms = bei 1 MB/s Bus 10 KB, Puffer 8 MB je Slot).
+            bool got = false;
+            for (int s = 0; s < LOG_SLOTS; s++) {
+                log_slot_t *ls = &s_ls[s];
+                if (ls->on && ls->lw.fd >= 0) got |= slot_service(ls, n_on == 1 ? 200 : 0);
             }
-            // 11.12.2026: Kopf ohne NTP-Zeit und NTP jetzt da -> Uhrzeitzeile fuer ingest_task bereitlegen
-            if (!s_uhr_done && !__atomic_load_n(&s_uhr_ready, __ATOMIC_ACQUIRE) && can_time_syncs() > 0) {
-                int64_t now_u = esp_timer_get_time();
-                char uhr_t[40];
-                const char *q_u = can_time_format(now_u, uhr_t, sizeof(uhr_t));
-                if (q_u && strcmp(q_u, "NTP") == 0) {
-                    snprintf(s_uhr_line, sizeof(s_uhr_line), "# Time %s (NTP) at time_s=%lld.%06lld\n", uhr_t,
-                             (long long)(now_u / 1000000), (long long)(now_u % 1000000));
-                    __atomic_store_n(&s_uhr_ready, true, __ATOMIC_RELEASE);
-                }
-            }
-            // Direkt in den Sammelpuffer lesen (Platz >= SDW_CHUNK, da nach jedem Durchlauf ausgerichtet
-            // geschrieben wird und hoechstens < SDW_CHUNK Rest bleibt)
-            size_t r = xStreamBufferReceive(s_log_sb, s_lw.buf + s_lw.fill, SDW_BUF_SIZE - s_lw.fill, pdMS_TO_TICKS(200));
-            count_lines(s_lw.fill, r);
-            s_lw.fill += r;
-
-            int64_t t_wr = esp_timer_get_time();
-            bool ok = true;
-            const char *step = "write";               // 17.12.2026: welcher Schritt scheiterte (Fehlerspeicher)
-            int  err_no = 0;
-            s_lw.last_err = 0;
-            if (s_lw.bytes + s_lw.fill >= LOG_ROTATE_BYTES) {
-                step = "file change";
-                // Dateiwechsel: bis einschliesslich letztem '\n' in die alte Datei (keine Zeile ueber zwei
-                // Dateien), Rest bleibt im Puffer und kommt hinter die Kopfzeilen der neuen Datei
-                size_t cut = s_lw.fill;
-                while (cut > 0 && s_lw.buf[cut - 1] != '\n') cut--;
-                if (cut > 0) {
-                    char old[sizeof(s_log_path)];
-                    strlcpy(old, s_log_path, sizeof(old));
-                    ok = sdw_write_aligned(&s_lw);
-                    if (ok) {                     // sdw_write_aligned kann vorn schon geschrieben haben
-                        cut = s_lw.fill;
-                        while (cut > 0 && s_lw.buf[cut - 1] != '\n') cut--;
-                        ok = sdw_write(&s_lw, cut);
-                    }
-                    // Rest im Puffer gehoert in die NAECHSTE Datei -> Abschlusszeile direkt dahinter ok
-                    if (ok) ok = log_trailer("End: file change, continued in the next CAN file");
-                    if (ok) ok = log_close();
-                    else if (s_lw.fd >= 0) { close(s_lw.fd); s_lw.fd = -1; }
-                    if (ok) ok = log_open_next();
-                    if (ok) {
-                        s_log_parts++;
-                        ESP_LOGI("canlog", "Dateiwechsel %s -> %s (Teil %" PRIu32 ")", old, s_log_path, s_log_parts + 1);
-                    }
-                    last_sync = esp_timer_get_time();
-                }
-            }
-            if (ok && s_lw.fd >= 0) { step = "write"; ok = sdw_write_aligned(&s_lw); }
-            int64_t now = esp_timer_get_time();
-            if (ok && s_lw.fd >= 0 && now - last_sync > 2000000) {   // spaetestens alle 2 s alles auf die Karte
-                step = "write+fsync";
-                ok = abuf_flush_sync();
-                last_sync = now;
-            }
-            if (!ok) err_no = s_lw.last_err ? s_lw.last_err : errno;
-            // 08.12.2026 Diagnose: laengste Schreib-/fsync-Dauer (Zeitpunkt = Uptime) fuer WLAN
-            uint32_t wr_ms = (uint32_t)((esp_timer_get_time() - t_wr) / 1000);
-            if (wr_ms > s_log_max_wr_ms) { s_log_max_wr_ms = wr_ms; s_log_max_wr_at_s = (uint32_t)(t_wr / 1000000); }
-            if (!ok || s_lw.fd < 0) {
-                // Nie still weiter "REC" zeigen, wenn nichts mehr auf der Karte landet:
-                // Aufnahme beenden -> Knopf faellt zurueck, Fehler im Log
-                s_log_wr_err++;
-                ESP_LOGE("canlog", "Schreibfehler auf SD (%s, %s) -> Aufnahme %s abgebrochen", step,
-                         err_no == -1 ? "0 bytes written" : strerror(err_no), s_log_path);
-                {
-                    const char *fn = strrchr(s_log_path, '/');
-                    ct_err_add(CT_ERR_SD, err_no, "REC %s aborted: %s failed (%s)", fn ? fn + 1 : s_log_path, step,
-                               err_no == -1 ? "0 bytes" : strerror(err_no));
-                }
-                s_logging = false;
-                s_want_log = false;
-                if (s_lw.fd >= 0) { close(s_lw.fd); s_lw.fd = -1; }
-                s_lw.fill = 0;
-            }
+            if (n_on > 1 && !got) vTaskDelay(pdMS_TO_TICKS(10));
         } else {
             vTaskDelay(pdMS_TO_TICKS(100));
         }
@@ -902,8 +1073,8 @@ static void sd_box_update(const can_evt_status_t *ev)
         else if (nc + ne == 0)
             snprintf(t + n, sizeof(t) - n, "No log files.");
         else {
-            snprintf(t + n, sizeof(t) - n, "Delete all %d log files (CAN_*, EVT_*) PERMANENTLY?\n"
-                                           "Other files on the card are kept.", nc + ne);
+            snprintf(t + n, sizeof(t) - n, "Delete all %d log files (C0_/C1_/E0_/E1_, older CAN_/EVT_)\n"
+                                           "PERMANENTLY? Other files on the card are kept.", nc + ne);
             can_del = true;
         }
     }
@@ -961,7 +1132,7 @@ static void refresh_cb(lv_timer_t *t)
 
     // Unter der Sperre NUR sortiert kopieren (+ Nachgluehen herunterzaehlen). Das teure
     // Formatieren/LVGL-Layout laeuft danach ohne Sperre -> ingest_task wird nie lange blockiert
-    // (sonst laeuft bei 900 Frames/s die 256er-Queue in ~280 ms ueber -> Drops).
+    // (sonst laeuft bei 900 Frames/s die Queue ueber -> Drops; bis Stufe 6: 256 Eintraege = ~280 ms).
     // 20 KB -> PSRAM: interner RAM wird fuer Display-DMA-Puffer + WLAN (esp_hosted) gebraucht
     static id_row_t *snap = NULL;
     if (!snap) snap = heap_caps_malloc(MAX_IDS * sizeof(id_row_t), MALLOC_CAP_SPIRAM);
@@ -1015,12 +1186,15 @@ static void refresh_cb(lv_timer_t *t)
     // Verlust-Testfirmware unuebersehbar kennzeichnen (verwirft absichtlich Daten, can_vt.h)
     const char *vt = CT_VERLUST_TEST ? "LOSS TEST!  " : CT_EVT_TEST ? "EVT TEST!  " :
                      CT_FLOOD_TEST ? "FLOOD TEST!  " : "";
-    if (s_logging)
-        snprintf(val, sizeof(val), "%sREC %" PRIu64 " lines   IDs: %d   Msg/s: %" PRIu32
+    if (s_logging) {
+        // 17.12.2026 Stufe 6: Zweikanal -> Zeilen des mitlesenden Kanals dahinter, SD-Verluste beider Dateien
+        char l2[32] = "";
+        if (s_ls[1].on) snprintf(l2, sizeof(l2), " + %" PRIu64, lines_get(&s_ls[1]));
+        snprintf(val, sizeof(val), "%sREC %" PRIu64 "%s lines   IDs: %d   Msg/s: %" PRIu32
                  "   Drops: %" PRIu32 "/%" PRIu32 "/%" PRIu32 "%s",
-                 vt, log_lines_get(), n, rate, g_can_drops, g_can_hw_ovf, s_log_drops,
+                 vt, lines_get(&s_ls[0]), l2, n, rate, g_can_drops, g_can_hw_ovf, log_drops_all(),
                  s_frozen ? "  [FROZEN]" : "");
-    else
+    } else
         snprintf(val, sizeof(val), "%sIDs: %d   Msg/s: %" PRIu32 "   Drops: %" PRIu32 "/%" PRIu32 "   %s",
                  vt, n, rate, g_can_drops, g_can_hw_ovf, s_frozen ? "[FROZEN]" : "live");
     if (active) {                                   // NM-Sendebilanz anhaengen (kurz, Platz fuer SD-Anzeige)
@@ -1136,7 +1310,7 @@ static void clear_cb(lv_event_t *e)  { do_clear(); }
 static void phys_cb(lv_event_t *e)   { s_phys = !s_phys; }
 static void evt_cb(lv_event_t *e)
 {
-    if (!can_evt_get_enabled() && !can_cfg_profile(can_tracer_get_profile())->evt_ok) return;
+    if (!can_evt_get_enabled() && !can_evt_available()) return;   // Stufe 6: Profil(e) der beteiligten Kanaele
     can_evt_set_enabled(!can_evt_get_enabled());
 }
 
@@ -1301,15 +1475,37 @@ void can_trace_view_create(void)
     bsp_display_unlock();
 
     // Stream-Buffer in PSRAM (absorbiert SD-Schreib-Bursts) + Logger-Task
-    s_log_sb = xStreamBufferCreateWithCaps(LOG_SB_SIZE, 1, MALLOC_CAP_SPIRAM);
-    configASSERT(s_log_sb);
+    // Sammelpuffer der Dateien: PSRAM, ausgerichtet (Details can_sdw.c)
+    size_t ps0 = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    s_ls[0].sb = xStreamBufferCreateWithCaps(LOG_SB_SIZE, 1, MALLOC_CAP_SPIRAM);
+    configASSERT(s_ls[0].sb);
+    bool buf_ok = sdw_init(&s_ls[0].lw);
+    assert(buf_ok);
+    (void)buf_ok;
+    // 17.12.2026 Stufe 6: Zweikanal-Betrieb -> zweiter Aufnahmeweg gleich gross (eigene Datei). Fehlt PSRAM,
+    // laeuft der gewaehlte Kanal normal weiter (der mitlesende wird dann nur gezaehlt, nicht aufgezeichnet).
+    if (g_can_rx_q2 && !CT_SD_STRESS) {
+        s_ls[1].sb = xStreamBufferCreateWithCaps(LOG_SB_SIZE, 1, MALLOC_CAP_SPIRAM);
+        if (!s_ls[1].sb || !sdw_init(&s_ls[1].lw)) {
+            if (s_ls[1].sb) { vStreamBufferDeleteWithCaps(s_ls[1].sb); s_ls[1].sb = NULL; }
+            ESP_LOGE("canlog", "kein PSRAM fuer den zweiten Aufnahmeweg -> CAN_%d wird nicht aufgezeichnet",
+                     can_tracer_dual_channel());
+            ct_err_add(CT_ERR_SD, 0, "REC: no PSRAM for the second channel, it is not recorded");
+        }
+    }
 
     // Event-Trace: Ringpuffer im PSRAM; scheitert -> EVT-Button bleibt gesperrt, Rest laeuft normal
     can_evt_init();
+    ESP_LOGI("canlog", "Aufnahmewege: %d x %u KB Puffer, PSRAM frei %u -> %u KB (inkl. EVT)",
+             s_ls[1].sb ? 2 : 1, (unsigned)(LOG_SB_SIZE / 1024), (unsigned)(ps0 / 1024),
+             (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 
     // 16.12.2026 (Zweikanal Stufe 4): can_ingest auf Kern 0. Kern 1 gehoert mcp_rx (hoechste Prioritaet,
     // liest beide Chips) - vorher teilten sich beide Kern 1, bei Fluten bekam can_ingest zu wenig Rechenzeit.
     xTaskCreatePinnedToCore(ingest_task, "can_ingest", 4096, NULL, 6, NULL, 0);
+    // 17.12.2026 Stufe 6: Abnehmer des mitlesenden Kanals (ersetzt den zaehlenden Platzhalter aus Stufe 4).
+    // Auch ohne zweiten Aufnahmeweg (PSRAM fehlt) - sonst liefe g_can_rx_q2 voll.
+    if (g_can_rx_q2) xTaskCreatePinnedToCore(ingest2_task, "can_ingest2", 4096, NULL, 6, NULL, 0);
     xTaskCreatePinnedToCore(logger_task, "can_log",    4096, NULL, 5, NULL, tskNO_AFFINITY);
 #if CT_SD_STRESS
     xTaskCreatePinnedToCore(sdt_gen_task, "sdt_gen",   4096, NULL, 6, NULL, 1);   // Kern 1 wie der echte Empfang

@@ -1,7 +1,8 @@
 """Loss check: is EVERY data loss in the recording marked, and is every marker correct?
 Prints NO CAN content (only times, counters, marker texts).
 
-Usage:  python check_losses.py F:\\CAN_0001.CSV [F:\\EVT_0001.CSV ...]
+Usage:  python check_losses.py F:\\C0_0001.CSV [F:\\E0_0001.CSV ...]
+        python check_losses.py F:\\C1_0001.CSV --modes-from F:\\C0_0001.CSV   (dual test, same bus)
 
 Basis: the bus is periodic (~917 frames/s here). Losing N frames leaves a time gap of roughly N/rate.
 Natural spacing stays below ~14 ms (timestamp jitter), so a GAP is only counted above 20 ms (~18 frames).
@@ -22,6 +23,14 @@ Matching:
   switch are left out of the frames-per-second count (the ECU timing shifts across the second boundary).
   While active mode is OFF there is no expected rate (without ACK the sender floods or goes silent): these
   seconds are left out of the frames-per-second count and out of the median rate.
+  --modes-from PARTNER.CSV (dual-channel test, BOTH channels on the SAME bus): take the active mode switches
+  from the partner file (the recording of the channel that switched). The file of the listening channel has
+  no "# MODE:" lines - its chip never switches - but it sees the same bus pauses. A gap of this file is
+  explained if it lies completely (+-5 ms) inside a pause of the partner that ends at a switch: the same bus
+  was quiet on both channels. Here such a pause may be split into pieces: the keep-alive frames the partner
+  sends after switching on are only received by THIS chip, while the ECU may stay quiet a little longer.
+  Each switch is also placed at the first line at or after (switch time - 5 ms) for the rate checks.
+  Do not use it for channels on different buses: there a switch on one bus explains nothing on the other.
 Also: cycle of the loss test firmware (can_vt.h, 60 s: SD at 10 s, queue at 30 s, FIFO at 45 s) ->
 markers outside these phases are reported as "not injected" (real losses, not an error).
 
@@ -29,6 +38,7 @@ Reads recordings with English comment lines (firmware from 14.12.2026) and with 
 """
 import re
 import sys
+import bisect
 import statistics
 import collections
 
@@ -37,6 +47,7 @@ FIFO_DEPTH = 28
 MODE_SETTLE_S = 0.050   # s after an active mode switch: sender may still be resuming its schedule
 RESUME_LINES = 5        # gap within this many lines after "active mode on": ECU resuming after a flood ...
 RESUME_MAX_S = 0.250    # ... explained up to this length (measured: ~120 ms)
+PARTNER_TOL_S = 0.005   # --modes-from: tolerance between the partner file and this file (two chips)
 # English (from 14.12.2026) | German (before)
 RE_Q = re.compile(r'# (?:LOSS: (\d+) frames dropped directly before this line'
                   r'|VERLUST: (\d+) Frames direkt vor dieser Zeile)')
@@ -68,7 +79,29 @@ def phase(t):
     return None
 
 
-def check(path):
+def read_switches(path):
+    """Active mode switches of a recording: [(time of the last data line before '# MODE:' (None at the start),
+    time of the first data line after it, 'on'/'off')]."""
+    out, pend, last = [], None, None
+    with open(path, 'r', encoding='utf-8', errors='replace') as f:
+        for line in f:
+            if line.startswith(MODE):
+                pend = 'on' if 'active mode on' in line else 'off'
+                continue
+            if not line[:1].isdigit():
+                continue
+            try:
+                t = float(line.split(';', 1)[0])
+            except ValueError:
+                continue
+            if pend:
+                out.append((last, t, pend))
+                pend = None
+            last = t
+    return out
+
+
+def check(path, partner=None):
     ts = []                         # time of each data line
     marks = collections.defaultdict(list)   # data line index -> [(kind, N, A, B)]
     unknown = []
@@ -127,6 +160,26 @@ def check(path):
         print("too few lines"); return False
     dt = [ts[i] - ts[i - 1] for i in range(1, n)]          # dt[i-1] = spacing before line i
     back = sum(1 for d in dt if d < 0)
+    partner_gaps = set()            # --modes-from: gaps inside a partner pause that ends at a switch
+    if partner:
+        # switches of the partner channel (same bus) placed at the matching line of this file
+        placed = 0
+        for t_prev, t, st in partner:
+            i = bisect.bisect_left(ts, t - PARTNER_TOL_S)
+            if i <= 0 or i >= n:
+                continue
+            k1 = min(bisect.bisect_right(ts, t + PARTNER_TOL_S) + 1, n)
+            if not any(k in modes for k in range(i, k1)):    # (this file may have its own "# MODE:" line there)
+                modes[i] = st
+                placed += 1
+            # partner pause before this switch: gaps of this file lying completely inside it are the same pause
+            if t_prev is not None and t - t_prev > GAP:
+                j0 = max(1, bisect.bisect_left(ts, t_prev - PARTNER_TOL_S) + 1)
+                j1 = bisect.bisect_right(ts, t + PARTNER_TOL_S)
+                for j in range(j0, min(j1, n)):
+                    if dt[j - 1] > GAP and ts[j - 1] >= t_prev - PARTNER_TOL_S:
+                        partner_gaps.add(j)
+        print(f"Active mode switches taken from the partner file: {placed} of {len(partner)}")
     per_s = collections.Counter(int(t) for t in ts)
     # seconds with active mode OFF (no expected rate). Before the first MODE line the state is the opposite
     # of that line; without MODE lines nothing is excluded.
@@ -210,6 +263,8 @@ def check(path):
 
     mode_gaps = sorted(i for i in modes if i in gaps and i not in explained)
     explained.update(mode_gaps)
+    pause_gaps = sorted(i for i in partner_gaps if i in gaps and i not in explained)
+    explained.update(pause_gaps)
     # After a flood ends (active mode on, the tracer ACKs again) a single ECU delivers its pending frame and
     # may then stay quiet for a while before it resumes its schedule (flood tests 16./17.12.2026: about
     # 120 ms, 2 of ~200 switches, chip FIFO and queue without loss). A gap within the first few lines after
@@ -242,6 +297,7 @@ def check(path):
 
     print(f"Gaps > {GAP * 1000:.0f} ms: {len(gaps)}, explained {len(gaps) - len(unexplained)}"
           + (f" (of these at an active mode switch: {len(mode_gaps)})" if mode_gaps else "")
+          + (f" (inside a pause of the partner file: {len(pause_gaps)})" if pause_gaps else "")
           + (f" (ECU resuming after active mode on: {len(resume_gaps)})" if resume_gaps else ""))
     if modes:
         print(f"Active mode switched: {len(modes)}x (# MODE: lines)")
@@ -295,8 +351,18 @@ def check(path):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 2:
+    args = sys.argv[1:]
+    partner = None
+    if '--modes-from' in args:
+        k = args.index('--modes-from')
+        if k + 1 >= len(args):
+            print(__doc__)
+            sys.exit(2)
+        partner = read_switches(args[k + 1])
+        print(f"Partner file {args[k + 1]}: {len(partner)} active mode switches")
+        del args[k:k + 2]
+    if not args:
         print(__doc__)
         sys.exit(2)
-    ok = all([check(p) for p in sys.argv[1:]])
+    ok = all([check(p, partner) for p in args])
     sys.exit(0 if ok else 1)
