@@ -1,5 +1,6 @@
 #include "can_trace_view.h"
 #include "can_tracer.h"
+#include "can_errlog.h"
 #include "can_dbc.h"
 #include "can_wifi.h"
 #include "can_evt.h"
@@ -212,7 +213,10 @@ bool can_log_sd_mount(void)
     if (!s_sd_mounted) {
         esp_err_t e = bsp_sdcard_mount();
         s_sd_mounted = (e == ESP_OK || e == ESP_ERR_INVALID_STATE);   // INVALID_STATE = schon eingebunden
-        if (!s_sd_mounted) ESP_LOGW("canlog", "SD-Karte nicht einbindbar: %s", esp_err_to_name(e));
+        if (!s_sd_mounted) {
+            ESP_LOGW("canlog", "SD-Karte nicht einbindbar: %s", esp_err_to_name(e));
+            ct_err_add(CT_ERR_SD, e, "SD card mount failed (%s)", esp_err_to_name(e));
+        }
     }
     bool ok = s_sd_mounted;
     xSemaphoreGive(s_sd_mtx);
@@ -482,7 +486,10 @@ static void ingest_task(void *arg)
                 if (uhr) { s_uhr_done = true; __atomic_store_n(&s_uhr_ready, false, __ATOMIC_RELEASE); }
             } else {
                 s_log_drops++;
-                if (sb_lost == 0) sb_t0 = e.ts_us;
+                if (sb_lost == 0) {
+                    sb_t0 = e.ts_us;
+                    ct_err_add(CT_ERR_SD, 0, "REC: SD buffer full, lines dropped (marked in the file)");
+                }
                 sb_lost++;
                 sb_t1 = e.ts_us;
             }
@@ -516,11 +523,15 @@ static bool log_open_next(void)
     if (!name_free) {                     // alle 10 000 Namen belegt: NIE eine alte Datei ueberschreiben
         ESP_LOGW("canlog", "alle Namen CAN_0000..9999 belegt -> keine Aufnahme (Logs loeschen)");
         sd_msg("SD: CAN_0000..9999 all used - delete logs");
+        ct_err_add(CT_ERR_SD, 0, "REC: all file names CAN_0000..9999 used");
         return false;
     }
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (fd < 0) {
+        int en = errno;
         ESP_LOGW("canlog", "Datei %s nicht anlegbar (Karte fehlt/nicht FAT/voll?)", path);
+        const char *fn = strrchr(path, '/');
+        ct_err_add(CT_ERR_SD, en, "REC: cannot create %s (%s)", fn ? fn + 1 : path, strerror(en));
         return false;
     }
     // 09.12.2026: Kommentarzeile mit Uhrzeit (NTP) zu einem time_s-Wert -> absolute Zeit jeder Zeile
@@ -663,7 +674,13 @@ static void logger_task(void *arg)
                 if (ok) ok = log_trailer("End: REC stopped");
                 ok = log_close() && ok;
             }
-            if (!ok) s_log_wr_err++;
+            if (!ok) {
+                s_log_wr_err++;
+                int en = s_lw.last_err ? s_lw.last_err : errno;
+                const char *fn = strrchr(s_log_path, '/');
+                ct_err_add(CT_ERR_SD, en, "REC %s stop: write/close failed (%s)", fn ? fn + 1 : s_log_path,
+                           en == -1 ? "0 bytes" : strerror(en));
+            }
             s_lw.fill = 0;
             ESP_LOGI("canlog", "Logging beendet (%" PRIu64 " Zeilen)%s", (uint64_t)s_log_lines, ok ? "" : " MIT SCHREIBFEHLER");
             sd_scan();                            // Anzeige "SD frei" sofort aktualisieren
@@ -709,7 +726,11 @@ static void logger_task(void *arg)
 
             int64_t t_wr = esp_timer_get_time();
             bool ok = true;
+            const char *step = "write";               // 17.12.2026: welcher Schritt scheiterte (Fehlerspeicher)
+            int  err_no = 0;
+            s_lw.last_err = 0;
             if (s_lw.bytes + s_lw.fill >= LOG_ROTATE_BYTES) {
+                step = "file change";
                 // Dateiwechsel: bis einschliesslich letztem '\n' in die alte Datei (keine Zeile ueber zwei
                 // Dateien), Rest bleibt im Puffer und kommt hinter die Kopfzeilen der neuen Datei
                 size_t cut = s_lw.fill;
@@ -735,12 +756,14 @@ static void logger_task(void *arg)
                     last_sync = esp_timer_get_time();
                 }
             }
-            if (ok && s_lw.fd >= 0) ok = sdw_write_aligned(&s_lw);
+            if (ok && s_lw.fd >= 0) { step = "write"; ok = sdw_write_aligned(&s_lw); }
             int64_t now = esp_timer_get_time();
             if (ok && s_lw.fd >= 0 && now - last_sync > 2000000) {   // spaetestens alle 2 s alles auf die Karte
+                step = "write+fsync";
                 ok = abuf_flush_sync();
                 last_sync = now;
             }
+            if (!ok) err_no = s_lw.last_err ? s_lw.last_err : errno;
             // 08.12.2026 Diagnose: laengste Schreib-/fsync-Dauer (Zeitpunkt = Uptime) fuer WLAN
             uint32_t wr_ms = (uint32_t)((esp_timer_get_time() - t_wr) / 1000);
             if (wr_ms > s_log_max_wr_ms) { s_log_max_wr_ms = wr_ms; s_log_max_wr_at_s = (uint32_t)(t_wr / 1000000); }
@@ -748,7 +771,13 @@ static void logger_task(void *arg)
                 // Nie still weiter "REC" zeigen, wenn nichts mehr auf der Karte landet:
                 // Aufnahme beenden -> Knopf faellt zurueck, Fehler im Log
                 s_log_wr_err++;
-                ESP_LOGE("canlog", "Schreibfehler auf SD (%s) -> Aufnahme %s abgebrochen", strerror(errno), s_log_path);
+                ESP_LOGE("canlog", "Schreibfehler auf SD (%s, %s) -> Aufnahme %s abgebrochen", step,
+                         err_no == -1 ? "0 bytes written" : strerror(err_no), s_log_path);
+                {
+                    const char *fn = strrchr(s_log_path, '/');
+                    ct_err_add(CT_ERR_SD, err_no, "REC %s aborted: %s failed (%s)", fn ? fn + 1 : s_log_path, step,
+                               err_no == -1 ? "0 bytes" : strerror(err_no));
+                }
                 s_logging = false;
                 s_want_log = false;
                 if (s_lw.fd >= 0) { close(s_lw.fd); s_lw.fd = -1; }
@@ -891,24 +920,20 @@ static void refresh_cb(lv_timer_t *t)
     char val[220];
     int  idx[MAX_IDS];
 
-    // Profil gewechselt (vom rx_task umgesetzt)? -> anderer Bus: Tabelle leeren, Button beschriften
+    // 17.12.2026 (Stufe 5): Profil = Kanal (C0.CFG/C1.CFG). Das Feld zeigt nur noch den Profilnamen des
+    // gewaehlten Kanals (nicht bedienbar); es wechselt mit dem Kanal.
     can_profile_t prof = can_tracer_get_profile();
     if ((int)prof != shown_prof) {
-        if (shown_prof >= 0) do_clear();
         shown_prof = (int)prof;
         lv_label_set_text(s_profbtn_lbl, can_tracer_profile_name(prof));
     }
-    // Kein Profilwechsel waehrend der Aufnahme (zwei Busse in einer Datei), im Aktiv-Modus
-    // oder bei EVT (Trigger stammt aus der DBC des Profils)
     const can_cfg_profile_t *pc = can_cfg_profile(prof);
     bool active = can_tracer_get_active();
     can_evt_status_t ev;
     can_evt_get_status(&ev);
-    if (s_logging || active || ev.on || ev.busy) lv_obj_add_state(s_profbtn, LV_STATE_DISABLED);
-    else                     lv_obj_remove_state(s_profbtn, LV_STATE_DISABLED);
 
     // Kanal gewechselt (vom rx_task umgesetzt)? -> anderer Bus: Tabelle leeren, Button beschriften.
-    // Gleiche Sperren wie beim Profil (eine Datei = ein Bus; Aktiv-Modus; EVT).
+    // Gesperrt waehrend REC (eine Datei = ein Bus), im Aktiv-Modus und bei EVT (Trigger aus dem Kanalprofil).
     // CAN 1 mit eigener Farbe, damit der Kanal auf einen Blick erkennbar ist; rot = Init-Fehler.
     {
         static int shown_ch = -1;
@@ -1115,13 +1140,6 @@ static void evt_cb(lv_event_t *e)
     can_evt_set_enabled(!can_evt_get_enabled());
 }
 
-static void profile_cb(lv_event_t *e)
-{
-    if (s_logging || can_tracer_get_active()) return;   // Sperre zusaetzlich zum DISABLED-Zustand
-    can_profile_t next = (can_profile_t)((can_tracer_get_profile() + 1) % CAN_PROFILE_COUNT);
-    can_tracer_set_profile(next);
-}
-
 static void channel_cb(lv_event_t *e)
 {
     if (s_logging || can_tracer_get_active()) return;   // Sperre zusaetzlich zum DISABLED-Zustand
@@ -1228,7 +1246,10 @@ void can_trace_view_create(void)
     lv_obj_add_event_cb(s_logbtn, log_cb,      LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(s_logbtn, log_long_cb, LV_EVENT_LONG_PRESSED,  NULL);
     lbl       = lv_obj_get_child(make_button(scr, 251,  70, phys_cb, "Phys"), 0); s_physbtn_lbl = lbl;
-    s_profbtn = make_button(scr, 329, 110, profile_cb, "...");     s_profbtn_lbl = lv_obj_get_child(s_profbtn, 0);
+    // 17.12.2026 (Stufe 5): Profilname des Kanals, nur Anzeige (grau, nicht antippbar)
+    s_profbtn = make_button(scr, 329, 110, NULL, "...");           s_profbtn_lbl = lv_obj_get_child(s_profbtn, 0);
+    lv_obj_remove_flag(s_profbtn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_bg_color(s_profbtn, lv_color_hex(0x455A64), 0);
     s_chbtn   = make_button(scr, 447,  75, channel_cb, "CAN 0");   s_chbtn_lbl   = lv_obj_get_child(s_chbtn, 0);
     s_actbtn  = make_button(scr, 530, 125, active_cb,  "Active: off"); s_actbtn_lbl = lv_obj_get_child(s_actbtn, 0);
     s_wifibtn = make_button(scr, 663, 125, wifi_cb,    "Wi-Fi: off"); s_wifibtn_lbl = lv_obj_get_child(s_wifibtn, 0);

@@ -16,6 +16,7 @@
 #include "can_sdw.h"              // 10.12.2026: gemeinsamer ausgerichteter SD-Schreibweg + Zeilenformat
 #include "can_evt_test.h"         // 11.12.2026: nur EVT-Testfirmware (CT_EVT_TEST), sonst leer
 #include "can_tracer.h"           // 16.12.2026: CT_DUAL_TEST (Kennung im Kopf)
+#include "can_errlog.h"           // 17.12.2026: Fehlerspeicher
 #include "esp_random.h"
 #include "bsp/esp-bsp.h"
 #include "freertos/FreeRTOS.h"
@@ -237,9 +238,12 @@ static void finish(bool ok, const char *why)
                  ok ? "" : " - ABGEBROCHEN: ", ok ? "" : why,
                  (unsigned)uxTaskGetStackHighWaterMark(NULL));
     } else {
-        ESP_LOGE(TAG, "%s: Schreibfehler auf SD (%s) -> EVT aus", s_name, strerror(errno));
+        int en = s_w.last_err ? s_w.last_err : errno;
+        ESP_LOGE(TAG, "%s: Schreibfehler auf SD (%s) -> EVT aus", s_name, strerror(en));
+        ct_err_add(CT_ERR_EVT, en, "%s: closing failed (%s), EVT off", s_name, en == -1 ? "0 bytes" : strerror(en));
         s_on = false;                          // Button faellt zurueck (wie bei REC)
     }
+    if (!ok) ct_err_add(CT_ERR_EVT, 0, "%s aborted: %s", s_name, why);
     taskENTER_CRITICAL(&s_mux);
     s_busy = false;
     taskEXIT_CRITICAL(&s_mux);
@@ -301,8 +305,13 @@ void can_evt_service(void)
     if (s_w.fd < 0) {                         // neues Event: Datei anlegen, Startpunkt suchen
         s_end_ts = s_trig_ts + (int64_t)s_post_s * 1000000;
         s_disp_end_ts = s_end_ts;
+        s_w.last_err = 0;
+        errno = 0;
         if (!open_file()) {
+            int en = s_w.last_err ? s_w.last_err : errno;
             ESP_LOGE(TAG, "Event-Datei nicht anlegbar (Karte fehlt/voll?) -> EVT aus");
+            ct_err_add(CT_ERR_EVT, en, "EVT: cannot create event file (%s), EVT off",
+                       en == -1 ? "0 bytes" : en ? strerror(en) : "no free name or card");
             s_on = false;
             taskENTER_CRITICAL(&s_mux); s_busy = false; taskEXIT_CRITICAL(&s_mux);
             return;
@@ -341,7 +350,9 @@ void can_evt_service(void)
         }
         if (L >= 0) L = can_fmt_line(line, sizeof(line), &e);
         if (L < 0 || !sdw_put(&s_w, line, (size_t)L)) {
-            ESP_LOGE(TAG, "%s: Schreibfehler auf SD (%s) -> EVT aus", s_name, strerror(errno));
+            int en = s_w.last_err ? s_w.last_err : errno;
+            ESP_LOGE(TAG, "%s: Schreibfehler auf SD (%s) -> EVT aus", s_name, strerror(en));
+            ct_err_add(CT_ERR_EVT, en, "%s: write failed (%s), EVT off", s_name, en == -1 ? "0 bytes" : strerror(en));
             close(s_w.fd); s_w.fd = -1; s_w.fill = 0; s_on = false;
             taskENTER_CRITICAL(&s_mux); s_busy = false; taskEXIT_CRITICAL(&s_mux);
             return;

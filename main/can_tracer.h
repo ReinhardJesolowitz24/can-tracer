@@ -42,17 +42,16 @@ extern volatile uint32_t g_can_hw_ovf;  // Controller-FIFO-Ueberlaeufe (Ereignis
 
 void can_tracer_start(void);
 
-// --- Bus-Profile (zur Laufzeit umschaltbar). 11.12.2026: Inhalt kommt von der SD-Karte (DBC1.CFG/DBC2.CFG,
-//     can_cfg.h); Startprofil aus TRACER.CFG.
+// --- Bus-Profile. 17.12.2026 (Stufe 5): EIN Profil je Kanal, fest - Kanal CAN_0 -> C0.CFG, CAN_1 -> C1.CFG
+//     (SD-Karte, can_cfg.h). Profilnummer = Kanalnummer, kein Umschalten im Betrieb.
 typedef enum {
-    CAN_PROFILE_1 = 0,
-    CAN_PROFILE_2 = 1,
+    CAN_PROFILE_C0 = 0,
+    CAN_PROFILE_C1 = 1,
     CAN_PROFILE_COUNT
 } can_profile_t;
 
-void          can_tracer_set_profile(can_profile_t p);   // asynchron, wirkt nach wenigen ms
-can_profile_t can_tracer_get_profile(void);              // aktuell AKTIVES Profil
-const char   *can_tracer_profile_name(can_profile_t p);  // Knopftext aus der Konfiguration
+can_profile_t can_tracer_get_profile(void);              // Profil des gewaehlten Kanals
+const char   *can_tracer_profile_name(can_profile_t p);  // Anzeigename aus der Konfiguration
 
 // --- Kanal (HAT CAN_0 / CAN_1): immer nur EIN Kanal aktiv, Umschalten = SPI-Pins umschalten.
 //     Start: CAN_0. Der nicht gewaehlte Chip wird per SPI-Reset in den Configuration-Mode gesetzt

@@ -127,11 +127,7 @@ void can_tracer_start(void)
 }
 
 // Profile: der P4-TWAI kann nur Classic CAN -> fest Classic 500k, kein FD-Profil
-void can_tracer_set_profile(can_profile_t p)
-{
-    if (p != CAN_PROFILE_1) ESP_LOGW(TAG, "TWAI-Backend kann kein CAN FD - Profilwechsel ignoriert");
-}
-can_profile_t can_tracer_get_profile(void) { return CAN_PROFILE_1; }
+can_profile_t can_tracer_get_profile(void) { return CAN_PROFILE_C0; }
 const char *can_tracer_profile_name(can_profile_t p) { (void)p; return "TWAI 500k"; }
 
 // Aktiv-Modus nur im MCP2518FD-Backend implementiert

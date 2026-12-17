@@ -252,15 +252,19 @@ directory of the card and adapt them.
 
 | File | Content | if missing … |
 |---|---|---|
-| `TRACER.CFG` | start profile, start channel, Wi-Fi, optional NTP server and time zone | profile 1, CAN_0, Wi-Fi button disabled |
-| `DBC1.CFG` | profile 1: name, bus parameters, DBC file, event trigger, active mode | hex tracer, Classic 500k / SP 75 % |
-| `DBC2.CFG` | profile 2: same keys as profile 1 | same as above |
-| `*.DBC` | DBC file referenced by `dbc =` in `DBCn.CFG` | raw hex only, event trace disabled |
+| `TRACER.CFG` | start channel, Wi-Fi, optional NTP server and time zone | CAN_0, Wi-Fi button disabled |
+| `C0.CFG` | profile of channel CAN_0: name, bus parameters, DBC file, event trigger, active mode | hex tracer, Classic 500k / SP 75 % |
+| `C1.CFG` | profile of channel CAN_1: same keys as `C0.CFG` | same as above |
+| `*.DBC` | DBC file referenced by `dbc =` in `C0.CFG` / `C1.CFG` (both may use the same file) | raw hex only, event trace disabled |
 
 - **8.3 file names** (FAT without long file names), e.g. `MYBUS.DBC`.
 - **Read only at start-up.** Changes take effect after a restart; the card is never read during recording.
-- The profile button switches between profile 1 and 2 and shows the profile `name`. The channel
-  button (CAN_0 / CAN_1) is independent of the profile.
+- **One profile per channel:** CAN_0 always uses `C0.CFG`, CAN_1 always `C1.CFG`. The channel button
+  (CAN_0 / CAN_1) switches the profile with the channel; the field next to it shows the `name` of the
+  active profile (not a button any more).
+- Up to firmware v0.1.3 the profiles were called `DBC1.CFG` / `DBC2.CFG` and could be switched
+  independently of the channel (`start_profile` in `TRACER.CFG`). These files are no longer read:
+  rename them to `C0.CFG` / `C1.CFG`. A remaining `start_profile` line is reported and ignored.
 
 ### Syntax
 
@@ -282,17 +286,16 @@ directory of the card and adapt them.
 
 | Section | Key | Meaning | Default |
 |---|---|---|---|
-| general | start_profile | 1 or 2 | 1 |
 | general | start_channel | 0 = CAN_0, 1 = CAN_1 | 0 |
 | wifi | ssid, password | Wi-Fi credentials (**plain text on the card**) | – (Wi-Fi button disabled) |
 | wifi | ntp_server | NTP server (IP or name) | gateway from DHCP |
 | wifi | timezone | POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3` | `CET-1CEST,M3.5.0,M10.5.0/3` |
 
-### DBC1.CFG / DBC2.CFG
+### C0.CFG / C1.CFG
 
 | Section | Key | Meaning | Default / range |
 |---|---|---|---|
-| profile | name | button text, file header | `DBC1` / `DBC2`, max. 10 characters |
+| profile | name | display text, file header | `C0` / `C1`, max. 10 characters |
 | profile | dbc | DBC file (8.3) | none |
 | bus | mode | `classic` / `fd` | classic |
 | bus | bitrate | nominal bit rate in bit/s | 500000 |
@@ -385,6 +388,7 @@ no CAN transmission, no switching, no deleting.
 | `/api/frame?id=…&ext=0\|1` | JSON: last frame of one message (decoded if a DBC is loaded) |
 | `/api/logs` | JSON: files on the SD card |
 | `/log/<name>` | download of a recording (blocked while REC is running) |
+| `/api/errors` | JSON: error memory (last 16 problems, see below) |
 
 `rd` describes how the receive task reads the CAN controller: it fetches all frames that one status
 read of the MCP2518FD reports as waiting (`batch`: enabled; `sta`: number of status reads since start,
@@ -393,6 +397,26 @@ errata, DS80000789), every further frame of such a batch must carry a newer hard
 predecessor; an older object is not used and not released (`stale` counts these cases). `ci_bad`
 counts inconsistent status reads; both fall back to reading one frame at a time. `spi_khz` is the actual
 SPI clock, `spi_chk` / `spi_err` the running wiring checks and how many of them failed.
+
+### Error memory
+
+The tracer keeps the last 16 problems in a small RAM area that survives a software reset, a crash
+and a watchdog reset (not a power cycle). It answers "what went wrong?" afterwards, e.g. why a
+recording stopped. Entries contain only causes and numbers, never CAN data. Read them with
+`/api/errors` (oldest first); `/api/ids` → `err` shows only `boot` and `total`.
+
+| Field | Meaning |
+|---|---|
+| `boot` | start counter since the memory was last cleared (power cycle or new firmware layout) |
+| `kept` | `true`: entries from earlier starts were kept |
+| `total` | entries created since cleared (older ones beyond 16 are overwritten) |
+| `entries[].src` | `boot` (start + reset reason), `sd` (recording), `evt` (event trace), `can` (controller, SPI, FIFO, receive queue, time base), `cfg` (configuration notes), `wifi` |
+| `entries[].code` | numeric detail: `errno`, ESP-IDF error code, reset reason, Wi-Fi reason or channel |
+| `entries[].count` | how often the same message occurred in this start (`t_ms` first, `last_t_ms` last time, ms since start) |
+| `entries[].time` | local time of the first occurrence if NTP time was available, otherwise `null` |
+| `entries[].txt` | short description, e.g. `REC CAN_0003.CSV aborted: write failed (I/O error)` |
+
+The memory is not written to the SD card: it must also work when the card is the problem.
 
 ## Prebuilt firmware (no ESP-IDF needed)
 
@@ -410,7 +434,7 @@ python -m esptool --chip esp32p4 -p COMx write_flash 0x0 can_tracer_v0.1.0_esp32
   has to deliver (see [Power supply](#power-supply)).
 - The image is built for **ESP32-P4 chip revision v1.x** (esptool prints the revision when it
   connects). Chips of revision v3.x need a build from source with the matching chip revision setting.
-- The SD card files (`TRACER.CFG`, `DBCn.CFG`, `*.DBC`) are not part of the image; see
+- The SD card files (`TRACER.CFG`, `C0.CFG`, `C1.CFG`, `*.DBC`) are not part of the image; see
   [SD card configuration](#sd-card-configuration).
 
 ## Building and flashing

@@ -21,6 +21,7 @@ typedef struct {
     size_t             fill;     // Bytes im Puffer
     int                fd;       // offene Datei, -1 = keine
     volatile uint32_t  bytes;    // Dateiposition (geschriebene Bytes), wird auch vom WLAN gelesen
+    int                last_err; // 17.12.2026: letzter Schreibfehler (errno; -1 = write lieferte 0 Bytes)
 } sdw_t;
 
 bool sdw_init(sdw_t *w);                              // Puffer anlegen (einmalig); false = kein PSRAM

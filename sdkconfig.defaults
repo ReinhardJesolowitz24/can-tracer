@@ -61,3 +61,6 @@ CONFIG_LWIP_TCP_SND_BUF_DEFAULT=5760
 # zurueckgegeben wird) - begrenzt den DMA-RAM-Spitzenbedarf beim Download.
 CONFIG_ESP_HOSTED_SDIO_TX_Q_SIZE=10
 CONFIG_ESP_HOSTED_SDIO_RX_Q_SIZE=10
+# 17.12.2026: Fehlerspeicher (main/can_errlog.c) im PSRAM-Bereich, der beim Start nicht geloescht wird
+# -> die letzten Fehler bleiben ueber einen Software-Reset (Absturz, Watchdog) erhalten.
+CONFIG_SPIRAM_ALLOW_NOINIT_SEG_EXTERNAL_MEMORY=y

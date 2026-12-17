@@ -4,6 +4,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_app_desc.h"
+#include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -31,7 +32,7 @@ bool sdw_write(sdw_t *w, size_t n)
     size_t left = n;
     while (left > 0) {
         ssize_t r = write(w->fd, p, left);
-        if (r <= 0) return false;
+        if (r <= 0) { w->last_err = r < 0 ? errno : -1; return false; }
         p += r; left -= (size_t)r;
     }
     w->bytes += n;
@@ -76,7 +77,7 @@ bool sdw_write_direct(sdw_t *w, const char *p, size_t n)
 {
     while (n > 0) {
         ssize_t r = write(w->fd, p, n);
-        if (r <= 0) return false;
+        if (r <= 0) { w->last_err = r < 0 ? errno : -1; return false; }
         p += r; n -= (size_t)r; w->bytes += (uint32_t)r;
     }
     return true;

@@ -26,6 +26,8 @@
 #include "can_time.h"             // Uhrzeit per NTP vom Gateway
 #include "can_evt.h"              // Event-Trace-Bilanz in /api/ids
 #include "can_cfg.h"              // 11.12.2026: WLAN-Zugang, Profile, Konfig-Hinweise von der SD-Karte
+#include "can_errlog.h"           // 17.12.2026: Fehlerspeicher (/api/errors)
+#include <time.h>
 #include "esp_system.h"           // esp_reset_reason
 #include "esp_app_desc.h"         // Firmware-Kennung (ELF-SHA-256, Build-Zeit)
 #include "rom/cache.h"            // Cache_WriteBack_Addr: liegt der ROM-Patch (IDF 5.5.5) im Image?
@@ -254,10 +256,10 @@ static esp_err_t ids_get(httpd_req_t *req)
             out_jstr(&o, sha);
             out_printf(&o, ",\"ver\":");             // 16.12.2026: Version (git describe beim Bauen), wie im Dateikopf
             out_jstr(&o, ad->version);
-            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"dt\":%s,\"rom_patch\":%s,\"idf\":",
+            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"dt\":%s,\"errt\":%s,\"rom_patch\":%s,\"idf\":",
                        CT_SD_STRESS ? "true" : "false", CT_VERLUST_TEST ? "true" : "false",
                        CT_EVT_TEST ? "true" : "false", CT_FLOOD_TEST ? "true" : "false",
-                       CT_DUAL_TEST ? "true" : "false", rom_patch ? "true" : "false");
+                       CT_DUAL_TEST ? "true" : "false", CT_ERR_TEST ? "true" : "false", rom_patch ? "true" : "false");
             out_jstr(&o, ad->idf_ver);
             out_printf(&o, ",\"build\":");
             char bt[40];
@@ -271,6 +273,12 @@ static esp_err_t ids_get(httpd_req_t *req)
                    (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
                    (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
                    (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM));
+        {   // 17.12.2026: Fehlerspeicher kurz (Eintraege selbst: /api/errors)
+            uint32_t et; uint16_t eb; bool ek;
+            int en = ct_err_get(NULL, 0, &et, &eb, &ek);
+            (void)en;
+            out_printf(&o, ",\"err\":{\"boot\":%u,\"kept\":%s,\"total\":%" PRIu32 "}", eb, ek ? "true" : "false", et);
+        }
         // 09.12.2026: Uhrzeit (NTP) - "uhr_q" = NTP / RTC / "" (unbekannt)
         char uhr[40];
         const char *q = can_time_format(now, uhr, sizeof(uhr));
@@ -289,11 +297,12 @@ static esp_err_t ids_get(httpd_req_t *req)
         // 11.12.2026: Konfiguration von der SD-Karte (Profile, Hinweise). Keine DBC-Inhalte, kein WLAN-Passwort.
         {
             const can_cfg_general_t *g = can_cfg_general();
-            out_printf(&o, ",\"cfg\":{\"sd\":%s,\"wifi\":%s,\"start_profile\":%d,\"start_channel\":%d,\"profiles\":[",
-                       g->sd_ok ? "true" : "false", g->wifi_ok ? "true" : "false", g->start_profile + 1, g->start_channel);
+            // 17.12.2026 (Stufe 5): profiles[n] = Profil von Kanal CAN_n (Cn.CFG)
+            out_printf(&o, ",\"cfg\":{\"sd\":%s,\"wifi\":%s,\"start_channel\":%d,\"profiles\":[",
+                       g->sd_ok ? "true" : "false", g->wifi_ok ? "true" : "false", g->start_channel);
             for (int p = 0; p < CAN_PROFILE_COUNT; p++) {
                 const can_cfg_profile_t *c = can_cfg_profile(p);
-                out_printf(&o, "%s{\"name\":", p ? "," : "");
+                out_printf(&o, "%s{\"ch\":%d,\"name\":", p ? "," : "", p);
                 out_jstr(&o, c->name);
                 out_printf(&o, ",\"file\":%s,\"bus_ok\":%s,\"desc\":", c->file_found ? "true" : "false",
                            c->bus_ok ? "true" : "false");
@@ -487,6 +496,38 @@ static esp_err_t log_download(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
+// GET /api/errors : Fehlerspeicher (17.12.2026, can_errlog.h), aeltester Eintrag zuerst. Nur Ursachen und
+// Zahlen, keine CAN-Inhalte. t_ms = Laufzeit im jeweiligen Start ("boot"), time = Uhrzeit falls bekannt.
+static esp_err_t errors_get(httpd_req_t *req)
+{
+    if (!http_bufs(req)) return ESP_FAIL;
+    static ct_err_entry_t ent[CT_ERR_N];                 // static: httpd-Stack schonen (ein Server-Task)
+    uint32_t total; uint16_t boot; bool kept;
+    int n = ct_err_get(ent, CT_ERR_N, &total, &boot, &kept);
+    out_t o = { .b = s_outbuf };
+    out_printf(&o, "{\"boot\":%u,\"kept\":%s,\"init\":\"%s\",\"total\":%" PRIu32 ",\"n\":%d,\"max\":%d,\"entries\":[",
+               boot, kept ? "true" : "false", ct_err_init_state(), total, n, CT_ERR_N);
+    for (int i = 0; i < n; i++) {
+        const ct_err_entry_t *e = &ent[i];
+        out_printf(&o, "%s{\"seq\":%" PRIu32 ",\"boot\":%u,\"src\":\"%s\",\"code\":%" PRId32 ",\"count\":%" PRIu32
+                       ",\"t_ms\":%" PRId64 ",\"last_t_ms\":%" PRId64 ",\"time\":",
+                   i ? "," : "", e->seq, e->boot, ct_err_src_name(e->src), e->code, e->count, e->t_ms, e->last_t_ms);
+        if (e->epoch) {
+            char tb[32]; struct tm tm; time_t t = (time_t)e->epoch;
+            localtime_r(&t, &tm);
+            strftime(tb, sizeof(tb), "%Y-%m-%d %H:%M:%S", &tm);
+            out_jstr(&o, tb);
+        } else {
+            out_printf(&o, "null");
+        }
+        out_printf(&o, ",\"txt\":");
+        out_jstr(&o, e->txt);
+        out_printf(&o, "}");
+    }
+    out_printf(&o, "]}\n");
+    return send_json(req, &o);
+}
+
 static esp_err_t http_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -503,11 +544,13 @@ static esp_err_t http_start(void)
     static const httpd_uri_t u_frame = { .uri = "/api/frame", .method = HTTP_GET, .handler = frame_get };
     static const httpd_uri_t u_logs  = { .uri = "/api/logs",  .method = HTTP_GET, .handler = logs_get };
     static const httpd_uri_t u_dl    = { .uri = "/log/*",     .method = HTTP_GET, .handler = log_download };
+    static const httpd_uri_t u_err   = { .uri = "/api/errors", .method = HTTP_GET, .handler = errors_get };
     httpd_register_uri_handler(s_httpd, &u_root);
     httpd_register_uri_handler(s_httpd, &u_ids);
     httpd_register_uri_handler(s_httpd, &u_frame);
     httpd_register_uri_handler(s_httpd, &u_logs);
     httpd_register_uri_handler(s_httpd, &u_dl);
+    httpd_register_uri_handler(s_httpd, &u_err);
     return ESP_OK;
 }
 
@@ -540,6 +583,7 @@ static void wifi_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         if (s_want) {
             // haeufige Gruende: 2/15/204 = Passwort/Handshake, 201 = SSID nicht gefunden (2,4 GHz?)
             ESP_LOGW(TAG, "getrennt (Grund %d), neuer Versuch in %d s", d ? d->reason : -1, RETRY_MS / 1000);
+            ct_err_add(CT_ERR_WIFI, d ? d->reason : -1, "Wi-Fi disconnected (reason %d), retrying", d ? d->reason : -1);
             s_state    = CAN_WIFI_STARTING;
             s_retry_at = esp_timer_get_time() + RETRY_MS * 1000LL;
             if (s_task) xTaskNotifyGive(s_task);          // Task rechnet die Wartezeit neu
@@ -651,6 +695,7 @@ static void wifi_task(void *arg)
                 log_heap("nach WLAN-Init");
             } else {
                 ESP_LOGE(TAG, "WLAN-Start fehlgeschlagen: %s", esp_err_to_name(err));
+                ct_err_add(CT_ERR_WIFI, err, "Wi-Fi start failed (%s)", esp_err_to_name(err));
                 wifi_stop_all();
                 s_state = CAN_WIFI_ERROR;
             }

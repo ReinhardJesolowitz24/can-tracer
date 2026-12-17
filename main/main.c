@@ -14,6 +14,7 @@
 #include "can_trace_view.h"
 #include "can_time.h"
 #include "can_cfg.h"
+#include "can_errlog.h"
 
 // --- Testsignal: sauberes Rechteck auf freiem Pin (Firmware-/Analyzer-Check) ---
 #define TEST_PIN      36        // IO51 ist jetzt SCLK -> Testsignal auf IO36
@@ -59,6 +60,7 @@ void can_gui_get_stats(uint32_t *frames, uint32_t *refr)
 void app_main(void)
 {
     can_time_init();     // Zeitzone MEZ/MESZ, vor allen Tasks (Uhrzeit selbst kommt spaeter per NTP)
+    ct_err_init();       // 17.12.2026: Fehlerspeicher (ueberlebt Software-Reset) + Start/Reset-Grund eintragen
 
     // --- Testsignal zuerst: laeuft die Firmware ueberhaupt? ---
     testsignal_start();

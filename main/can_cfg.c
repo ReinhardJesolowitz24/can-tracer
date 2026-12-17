@@ -7,6 +7,7 @@
 //  - Fehler in [event]/[active]  -> nur EVT bzw. Aktiv-Modus gesperrt
 //  - Hinweise/Fehler nennen Datei, Zeile, Schluessel - nie Werte oder DBC-Inhalte (Projektdaten)
 #include "can_cfg.h"
+#include "can_errlog.h"
 #include "bsp/esp-bsp.h"
 #include "esp_log.h"
 #include "esp_heap_caps.h"
@@ -192,8 +193,8 @@ static void gen_cb(void *ctx, const char *file, int line, const char *sec, const
     if (!known_sec) return;
     uint32_t u;
     if (!strcmp(sec, "general") && !strcmp(key, "start_profile")) {
-        if (p_u32(val, &u) && u >= 1 && u <= CFG_N_PROFILES) s_gen.start_profile = (int)u - 1;
-        else msg("%s L%d: start_profile invalid (1/2)", file, line);
+        // 17.12.2026 (Stufe 5): entfallen - jeder Kanal hat sein Profil (C0.CFG/C1.CFG)
+        msg("%s L%d: start_profile no longer used (profile per channel: C0.CFG/C1.CFG)", file, line);
     } else if (!strcmp(sec, "general") && !strcmp(key, "start_channel")) {
         if (p_u32(val, &u) && u <= 1) s_gen.start_channel = (int)u;
         else msg("%s L%d: start_channel invalid (0/1)", file, line);
@@ -215,7 +216,7 @@ static void gen_cb(void *ctx, const char *file, int line, const char *sec, const
 }
 
 // ---------------------------------------------------------------------------------------------
-// DBCn.CFG
+// C0.CFG / C1.CFG (17.12.2026, Stufe 5: ein Profil je Kanal; vorher DBC1.CFG/DBC2.CFG umschaltbar)
 // ---------------------------------------------------------------------------------------------
 typedef struct {
     can_cfg_profile_t *p;
@@ -308,8 +309,8 @@ static void prof_cb(void *ctx, const char *file, int line, const char *sec, cons
 static void profile_defaults(can_cfg_profile_t *p, int idx)
 {
     memset(p, 0, sizeof(*p));
-    snprintf(p->name, sizeof(p->name), "DBC%d", idx + 1);
-    snprintf(p->file, sizeof(p->file), "DBC%d.CFG", idx + 1);
+    snprintf(p->name, sizeof(p->name), "C%d", idx);
+    snprintf(p->file, sizeof(p->file), "C%d.CFG", idx);
     p->bitrate = 500000; p->iso_fd = true;
     p->evt_pre_s = 10; p->evt_post_s = 10; p->evt_max_files = 100;
     p->act_cycle_ms = 100;
@@ -343,8 +344,14 @@ static void load_profile(int idx)
         p->name[n] = '!'; p->name[n + 1] = '\0';
     }
 
-    // DBC
-    if (p->dbc_file[0]) {
+    // DBC. Nutzen beide Kanaele dieselbe Datei (z. B. Testaufbau: beide am selben Bus), nur einmal laden und
+    // die Tabelle teilen (unveraenderlich nach dem Start; Zeiger zeigen in denselben PSRAM-Speicher).
+    const can_cfg_profile_t *same = NULL;
+    for (int i = 0; i < idx && p->dbc_file[0]; i++)
+        if (s_prof[i].dbc.msgs && !strcasecmp(s_prof[i].dbc_file, p->dbc_file)) same = &s_prof[i];
+    if (same) {
+        p->dbc = same->dbc;
+    } else if (p->dbc_file[0]) {
         char path[48], err[80];
         snprintf(path, sizeof(path), "%s/%s", BSP_SD_MOUNT_POINT, p->dbc_file);
         if (!dbc_load(path, &p->dbc, err, sizeof(err))) msg("%s (%s): %s", p->dbc_file, p->file, err);
@@ -393,7 +400,7 @@ static void load_profile(int idx)
 }
 
 #if CT_DBC_TEST
-// Abnahme des DBC-Parsers (Build-Ordner build_dbct): Tabelle aus DBC1 (SD) gegen die alte, per
+// Abnahme des DBC-Parsers (Build-Ordner build_dbct): Tabelle aus der DBC von C0.CFG (SD) gegen die alte, per
 // tools/dbc2c.py erzeugte und einkompilierte Tabelle. Ergebnis nur als Indizes/Feldnamen (keine Inhalte).
 extern const dbc_msg_t g_dbc_msgs[];
 extern const int       g_dbc_msg_count;
@@ -403,7 +410,7 @@ const char *can_cfg_dbct_result(void) { return s_dbct; }
 static void dbc_compare(const dbc_table_t *t)
 {
 #define FAIL(...) do { snprintf(s_dbct, sizeof(s_dbct), __VA_ARGS__); ESP_LOGE(TAG, "DBC-VERGLEICH: %s", s_dbct); return; } while (0)
-    if (!t->msgs) FAIL("FEHLER: DBC1 nicht geladen");
+    if (!t->msgs) FAIL("FEHLER: DBC von C0.CFG nicht geladen");
     if (t->n_msgs != g_dbc_msg_count) FAIL("FEHLER: Botschaften %d statt %d", t->n_msgs, g_dbc_msg_count);
     int nsig = 0, nvt = 0;
     for (int i = 0; i < t->n_msgs; i++) {
@@ -453,7 +460,10 @@ void can_cfg_load(void)
 #if CT_DBC_TEST
     dbc_compare(&s_prof[0].dbc);
 #endif
-    ESP_LOGI(TAG, "Konfiguration: Startprofil %d, Startkanal CAN_%d, WLAN %s, %d Hinweis(e)",
-             s_gen.start_profile + 1, s_gen.start_channel, s_gen.wifi_ok ? "konfiguriert" : "nicht konfiguriert",
-             s_gen.n_msgs);
+    ESP_LOGI(TAG, "Konfiguration: Startkanal CAN_%d, WLAN %s, %d Hinweis(e)",
+             s_gen.start_channel, s_gen.wifi_ok ? "konfiguriert" : "nicht konfiguriert", s_gen.n_msgs);
+    // 17.12.2026 Fehlerspeicher: nur die Anzahl (die Hinweise selbst stehen in /api/ids cfg.msgs und am Display)
+    if (!s_gen.sd_ok)       ct_err_add(CT_ERR_CFG, 0, "SD card not readable at start - defaults");
+    else if (s_gen.n_msgs)  ct_err_add(CT_ERR_CFG, s_gen.n_msgs, "configuration: %d note(s), see /api/ids cfg.msgs",
+                                       s_gen.n_msgs);
 }

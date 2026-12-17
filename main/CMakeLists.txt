@@ -5,7 +5,8 @@ idf_component_register(
         "mcp2518fd.c"
         "can_trace_view.c"
         "can_dbc.c"        # DBC-Parser + Dekodierung (DBC-Datei von der SD-Karte)
-        "can_cfg.c"        # Konfiguration von der SD-Karte (TRACER.CFG, DBC1.CFG, DBC2.CFG)
+        "can_cfg.c"        # Konfiguration von der SD-Karte (TRACER.CFG, C0.CFG, C1.CFG)
+        "can_errlog.c"     # Fehlerspeicher (PSRAM, ueberlebt Software-Reset, /api/errors)
         "can_wifi.c"       # WLAN-Station + HTTP (nur lesend) ueber ESP32-C6
         "can_evt.c"        # Event-Trace (Trigger aus [event] des Profils)
         "can_time.c"       # Uhrzeit per NTP vom Router (nur Kommentarzeilen + Dateidatum)
@@ -26,6 +27,7 @@ idf_component_register(
         esp_driver_ledc
         esp_timer
         esp_app_format     # Firmware-Kennung (esp_app_get_elf_sha256) fuer /api/ids
+        esp_mm             # esp_cache_msync (Fehlerspeicher im PSRAM)
         lvgl__lvgl
         bsp_extra
         espressif__esp_lvgl_port
@@ -41,11 +43,14 @@ idf_component_register(
 #   idf.py -B build_vt   build    -> Verlust-Test (Fehlereinspeisung, main/can_vt.h)
 #   idf.py -B build_evt  build    -> EVT-Dauertest (automatische Events, main/can_evt_test.h)
 #   idf.py -B build_flood build   -> Flut-Test (Aktiv-Modus zufaellig aus/an, main/can_flood_test.h)
-#   idf.py -B build_dual build    -> Zweikanal-Test: der andere Chip liest parallel mit (nur gezaehlt, /api/ids dual)
+#   idf.py -B build_dual build    -> Zweikanal-Test: der andere Chip liest parallel mit (eigene Queue -> zaehlender
+#                                    Abnehmer, /api/ids dual)
 #   idf.py -B build_flood_dual build -> Flut-Test + Zweikanal-Test zusammen
+#   idf.py -B build_errt build    -> Fehlerspeicher-Test: 60 s nach Einschalten SW-Reset, 60 s spaeter Absturz
+#                                    (main/can_errlog.h, /api/ids fw.errt)
 #   idf.py -B build_swts build    -> Vergleich mit alten Software-Zeitstempeln
 #   idf.py -B build_ohne build    -> ohne ROM-Cache-Patch (components/esp_rom/CMakeLists.txt)
-#   idf.py -B build_dbct build    -> DBC-Parser-Abnahme: vergleicht die von SD gelesene DBC1 mit einer
+#   idf.py -B build_dbct build    -> DBC-Parser-Abnahme: vergleicht die von SD gelesene DBC aus C0.CFG mit einer
 #                                    einkompilierten Referenztabelle (CT_DBC_REF, nicht im Projekt) -> /api/ids dbct
 # Kontrolle nach dem Flashen: tools/check_fw.ps1 (ELF-Hash) bzw. /api/ids fw.sdt / fw.vt.
 get_filename_component(CT_BUILD_DIR_NAME "${CMAKE_BINARY_DIR}" NAME)
@@ -61,6 +66,8 @@ elseif(CT_BUILD_DIR_NAME STREQUAL "build_dual")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_DUAL_TEST=1)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_flood_dual")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_FLOOD_TEST=1 CT_DUAL_TEST=1)
+elseif(CT_BUILD_DIR_NAME STREQUAL "build_errt")
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_ERR_TEST=1)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_swts")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_HW_TS=0)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_dbct")

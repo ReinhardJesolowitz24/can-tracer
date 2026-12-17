@@ -36,6 +36,7 @@
 #include "ct_hosted_patch.h"   // Zaehler aus der lokal gepatchten esp_hosted-Kopie
 #include "can_vt.h"            // nur Verlust-Testfirmware (CT_VERLUST_TEST), sonst leer
 #include "can_cfg.h"           // Profile (Bit-Timing, Keep-Alive) von der SD-Karte
+#include "can_errlog.h"        // 17.12.2026: Fehlerspeicher (ct_err_add ohne Logausgabe -> auch in mcp_rx erlaubt)
 #include "can_flood_test.h"    // nur Flut-Testfirmware (CT_FLOOD_TEST), sonst leer
 #if CT_FLOOD_TEST
 #include "esp_random.h"
@@ -162,7 +163,7 @@ typedef struct {
     QueueHandle_t          q;              // Stufe 4: Ziel-Warteschlange dieses Chips (nur rx_task liest das Feld)
     // Bus-Profile: Timing-Register @ SYSCLK 40 MHz kommen aus can_cfg (aus Bitrate/Abtastpunkt berechnet,
     // Felder = Wert-1: BRP|TSEG1|TSEG2|SJW). Beispiel 500k/75 % -> 80 tq, NBTCFG 0x003A1313.
-    volatile can_profile_t profile;        // aktives Profil (Start: TRACER.CFG)
+    volatile can_profile_t profile;        // Profil dieses Kanals (17.12.2026: fest, CAN_n -> Cn.CFG)
     uint32_t               fifocon1;       // gecachter FIFO1-Config-Wert
 
     // Empfang
@@ -228,8 +229,6 @@ static SemaphoreHandle_t  s_rx_wake;            // INT eines beliebigen Chips ->
 // Summe eines Zaehlers ueber alle Kanaele. Die Diagnose zeigt Summen, damit die Werte wie bisher ueber einen
 // Kanalwechsel hinweg weiterlaufen (vorher gab es je Zaehler nur eine Variable fuer beide Kanaele).
 #define CH_SUM(field) ({ uint32_t sum_ = 0; for (int i_ = 0; i_ < CAN_CH_COUNT; i_++) sum_ += s_chs[i_].field; sum_; })
-
-static volatile int       s_req_profile = -1;  // Wunsch (-1 = keiner), gilt fuer den aktiven Kanal
 
 static const char *TAG = "mcp2518fd";
 
@@ -484,6 +483,7 @@ static void ts_sync(mcp_ch_t *c, bool hard)
                 return;
             }
             ESP_LOGW(TAG, "Zeitbasis: Abweichung %" PRId64 " us -> Neuabgleich", err);
+            ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: time base deviation, hard resync", c->idx);
         }
         c->tb_ref32 = raw; c->tb_ref64 = 0; c->ts_off = mid; c->ts_slew = 0; c->ts_slew_tb = 0;
         c->ts_valid = true; c->ts_need_hard = false; c->ts_err_us = 0;
@@ -501,6 +501,8 @@ static int64_t ts_frame(mcp_ch_t *c, uint32_t raw)
     if (c->ts_valid) { int64_t tb = tb_extend(c, raw); ts = tb + ts_off_at(c, tb); }
     if (c->ts_valid && (ts > now + 1000 || ts < now - 2000000)) {
         c->ts_fallback++;
+        if (!c->ts_need_hard)
+            ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: implausible chip timestamp, fallback time used", c->idx);
         c->ts_need_hard = true;
         ts = now;
     }
@@ -547,21 +549,7 @@ static bool mcp_apply_timing(mcp_ch_t *c, can_profile_t p)
     return rb == pc->nbtcfg && rbd == pc->dbtcfg;
 }
 
-// Profilwechsel im laufenden Betrieb (aus rx_task): Config -> Timing -> Listen Only
-// (nur im Listen-Only erlaubt; Aktiv-Modus blockiert den Wechsel, siehe can_tracer_set_profile)
-static void mcp_switch_profile(mcp_ch_t *c, can_profile_t p)
-{
-    rx_drain_before_switch(c);
-    bool ok = mcp_set_mode(c, MODE_CONFIG);
-    ok = mcp_apply_timing(c, p) && ok;
-    ok = mcp_set_mode(c, MODE_LISTEN_ONLY) && ok;
-    c->profile = p;
-#if CT_HW_TS
-    ts_sync(c, false);   // Moduswechsel: falls der TBC neu gestartet ist, greift der Neuabgleich automatisch
-#endif
-    if (ok) ESP_LOGI(TAG, "Profil aktiv: %s (Listen Only)", can_cfg_profile(p)->name);
-    else    ESP_LOGE(TAG, "Profilwechsel auf %s FEHLERHAFT (Modus/Readback)", can_cfg_profile(p)->name);
-}
+// 17.12.2026 (Stufe 5): kein Profilwechsel im Betrieb mehr - jeder Kanal hat fest sein Profil (C0.CFG/C1.CFG).
 
 // Aktiv-Modus an/aus (aus rx_task). Einschalten ueber Config-Mode (setzt TXQ/FIFOs zurueck).
 static void mcp_switch_active(mcp_ch_t *c, bool on)
@@ -602,7 +590,7 @@ static void mcp_switch_active(mcp_ch_t *c, bool on)
     if (on && ok && mcp_set_mode(c, pc->fd ? MODE_NORMAL_FD : MODE_NORMAL_CAN20)) {
         c->last_switch_us = (uint32_t)(esp_timer_get_time() - sw_t0);
 #if CT_HW_TS
-        ts_sync(c, false);   // Moduswechsel (siehe mcp_switch_profile)
+        ts_sync(c, false);   // Moduswechsel: falls der TBC neu gestartet ist, greift der Neuabgleich automatisch
 #endif
         c->active     = true;
         c->next_nm_us = esp_timer_get_time();                // erste Keep-Alive-Botschaft sofort
@@ -807,9 +795,9 @@ static void mcp_switch_channel(int ch)
     o->ok = false;
     n->ok = false;
     // 16.12.2026: Was bisher in gemeinsamen Variablen stand, geht auf den neuen Kanal ueber, damit sich nichts
-    // aendert: das Profil, noch keinem Frame mitgegebene Verlust-/MODE-Markierungen (sonst stimmte die
-    // Abschlusszeile nicht mehr mit den Vermerken ueberein) und die Monotonie-Grenze der Zeitstempel.
-    n->profile    = o->profile;
+    // aendert: noch keinem Frame mitgegebene Verlust-/MODE-Markierungen (sonst stimmte die Abschlusszeile
+    // nicht mehr mit den Vermerken ueberein) und die Monotonie-Grenze der Zeitstempel.
+    // 17.12.2026 (Stufe 5): das Profil NICHT - jeder Kanal behaelt sein eigenes (C0.CFG/C1.CFG).
     n->mark_hw    = o->mark_hw;    o->mark_hw    = false;
     n->lost_q     = o->lost_q;     o->lost_q     = 0;
     n->mode_ev    = o->mode_ev;    o->mode_ev    = CT_MODE_EV_NONE;
@@ -822,6 +810,7 @@ static void mcp_switch_channel(int ch)
     s_c = n;
     xSemaphoreTake(s_rx_wake, 0);                      // evtl. veraltete INT-Meldung verwerfen
     n->ok = mcp_init(n);
+    if (!n->ok) ct_err_add(CT_ERR_CAN, ch, "CAN_%d: init failed after channel switch (SPI/mode/readback)", ch);
     ESP_LOGW(TAG, "Kanal aktiv: CAN_%d (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d), Profil %s, %s",
              ch, n->pins->sclk, n->pins->mosi, n->pins->miso, n->pins->cs, n->pins->irq,
              can_cfg_profile(n->profile)->name, n->ok ? "Listen Only" : "INIT FEHLERHAFT");
@@ -1000,6 +989,7 @@ static void spi_check(mcp_ch_t *c)
     if (reg_read32(c, RAM_START + 2044) != pat) {
         c->spi_err++;
         dlog(ESP_LOG_ERROR, "SPI-Pruefung: RAM-Muster falsch zurueckgelesen (Leitung/Takt?)");
+        ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: SPI check failed (pattern read back wrong)", c->idx);
     }
     c->spi_chk++;
 }
@@ -1015,15 +1005,6 @@ static void rx_task(void *arg)
         bool more = c->rx_more || (c2 && c2->rx_more);
         xSemaphoreTake(s_rx_wake, more ? 0 : pdMS_TO_TICKS(RX_POLL_MS));
 
-        int req = s_req_profile;                             // Profilwechsel angefordert?
-        if (req >= 0) {
-            s_req_profile = -1;
-            if (c->active) dlog(ESP_LOG_WARN, "Profilwechsel im Aktiv-Modus gesperrt");
-            else {
-                mcp_switch_profile(c, (can_profile_t)req);
-                if (c2 && c2->ok) mcp_switch_profile(c2, (can_profile_t)req);   // gleicher Bus -> gleiches Profil
-            }
-        }
         int rc = s_req_ch;                                   // Kanalwechsel angefordert?
         if (rc >= 0) {
             s_req_ch = -1;
@@ -1093,6 +1074,12 @@ static inline void rx_count_drop(mcp_ch_t *c)
 {
     if (c->shadow) c->q_drops_shadow++; else g_can_drops++;
 }
+// 17.12.2026 Fehlerspeicher: Beginn einer Verlustserie (Warteschlange voll). Gleiche Folgeeintraege zaehlt
+// ct_err_add nur hoch. Kostet einige us (CRC + Cache-Rueckschreiben), daher nur am Beginn einer Serie.
+static void rx_err_queue_full(mcp_ch_t *c)
+{
+    ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: receive queue full, frames dropped (marked)", c->idx);
+}
 enum { RX_TOOK, RX_SKIPPED, RX_STALE };                  // Ergebnis von rx_take_one
 static int  rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch);
 
@@ -1110,6 +1097,7 @@ static bool rx_read_fifo(mcp_ch_t *c, int64_t budget_us)
             if (c->shadow) c->ovf_shadow++;              // mitlesender Chip: eigener Zaehler
             else           g_can_hw_ovf++;
             c->mark_hw = true;                           // naechster gelesene Frame traegt die Markierung
+            ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: chip FIFO overflow (marked in the file)", c->idx);
             reg_write32(c, REG_C1FIFOSTA1, 0);           // RXOVIF loeschen (Rest read-only)
         }
         if (!(sta & 0x1)) { empty = true; break; }       // TFNRFNIF=0: FIFO leer
@@ -1176,6 +1164,7 @@ static int rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch)
     if (uxQueueSpacesAvailable(c->q) == 0) {
         if (later_in_batch) return RX_SKIPPED;           // ungelesen, NICHT freigegeben -> neue Statusabfrage
         rx_count_drop(c);
+        if (c->lost_q == 0) rx_err_queue_full(c);        // Fehlerspeicher: einmal je Verlustserie
         if (c->lost_q < 0xFFFF) c->lost_q++;
         if (!c->shadow) c->rx_skipped++;                 // (Flut-Test-Zeile/Log: gewaehlter Kanal)
         rx_count_frame(c);
@@ -1239,6 +1228,7 @@ static int rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch)
 
     if (xQueueSend(c->q, &e, 0) != pdTRUE) {
         rx_count_drop(c);
+        if (c->lost_q == 0) rx_err_queue_full(c);
         if (c->lost_q < 0xFFFF) c->lost_q++;         // Markierungen bleiben fuer den naechsten Frame
     } else {
         c->mark_hw = false;
@@ -1344,7 +1334,6 @@ void can_tracer_start(void)
     configASSERT(g_can_rx_q && s_dlog_q && s_rx_wake);
 
     // Kanal-Strukturen: beide Kanaele bekommen ihren Zustand, aufgebaut wird nur der Startkanal
-    can_profile_t prof = (can_profile_t)can_cfg_general()->start_profile;
     for (int i = 0; i < CAN_CH_COUNT; i++) {
         mcp_ch_t *c = &s_chs[i];
         c->idx     = i;
@@ -1353,7 +1342,7 @@ void can_tracer_start(void)
         c->spi     = NULL;
         c->spi_mtx = xSemaphoreCreateMutex();
         configASSERT(c->spi_mtx);
-        c->profile = prof;
+        c->profile = (can_profile_t)i;             // 17.12.2026 (Stufe 5): Kanal n -> Profil Cn.CFG, fest
         c->q       = g_can_rx_q;                   // Stufe 4: gewaehlter Kanal -> g_can_rx_q (Kanalwechsel egal)
         c->mode_ev = CT_MODE_EV_NONE;
         c->last_drain_ok = true;
@@ -1366,6 +1355,7 @@ void can_tracer_start(void)
     s_c = c;
     bus_attach(c);
     c->ok = mcp_init(c);
+    if (!c->ok) ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: init failed at start (SPI/mode/readback)", c->idx);
 #if CT_DUAL_TEST
     {   // Zweikanal-Test: der andere Chip liest im Listen Only mit (vor dem Start von rx_task eingerichtet)
         mcp_ch_t *c2 = &s_chs[1 - c->idx];
@@ -1403,11 +1393,6 @@ void can_tracer_set_channel(int ch)
 int  can_tracer_get_channel(void) { return s_c->idx; }
 bool can_tracer_channel_ok(void)  { return s_c->ok; }
 const char *can_tracer_channel_desc(void) { return s_c->idx == 0 ? "CAN_0" : "CAN_1"; }
-
-void can_tracer_set_profile(can_profile_t p)
-{
-    if (p < CAN_PROFILE_COUNT) s_req_profile = (int)p;      // rx_task setzt es um
-}
 
 void can_tracer_set_active(bool on)
 {
