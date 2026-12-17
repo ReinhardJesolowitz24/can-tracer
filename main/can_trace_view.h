@@ -15,8 +15,10 @@ typedef struct {
     int64_t  dt_us;        // geglaettete Zykluszeit
 } can_id_info_t;
 
-// Kopiert bis zu max IDs (nach ID sortiert) unter kurzer Sperre. Rueckgabe: Anzahl.
-int can_trace_view_snapshot(can_id_info_t *out, int max);
+// Kopiert bis zu max IDs (nach ID sortiert) des Kanals ch (0/1) unter kurzer Sperre. Rueckgabe: Anzahl.
+// 17.12.2026 Stufe 7: je Kanal ein Modell (im DUAL beide gefuellt, einkanalig nur der gewaehlte Kanal).
+int can_trace_view_snapshot(int ch, can_id_info_t *out, int max);
+int can_trace_view_channel(void);                  // auf dem Display angezeigter Kanal (DUAL: waehlbar)
 
 // SD-Aufzeichnung (fuer den WLAN-Download)
 #include <stddef.h>

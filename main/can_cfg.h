@@ -37,7 +37,7 @@ typedef struct {
 } can_cfg_profile_t;
 
 typedef struct {
-    int      start_channel;        // 0/1 (17.12.2026: start_profile entfallen, Profil = Kanal)
+    int      start_channel;        // 0/1, 2 = DUAL (17.12.2026: start_profile entfallen, Profil = Kanal)
     bool     wifi_ok;              // SSID vorhanden
     char     ssid[33], password[65];
     char     ntp_server[64];       // leer = Gateway

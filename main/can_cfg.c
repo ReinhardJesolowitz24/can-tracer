@@ -196,8 +196,9 @@ static void gen_cb(void *ctx, const char *file, int line, const char *sec, const
         // 17.12.2026 (Stufe 5): entfallen - jeder Kanal hat sein Profil (C0.CFG/C1.CFG)
         msg("%s L%d: start_profile no longer used (profile per channel: C0.CFG/C1.CFG)", file, line);
     } else if (!strcmp(sec, "general") && !strcmp(key, "start_channel")) {
-        if (p_u32(val, &u) && u <= 1) s_gen.start_channel = (int)u;
-        else msg("%s L%d: start_channel invalid (0/1)", file, line);
+        // 17.12.2026 Stufe 7: 2 = DUAL (beide Kanaele)
+        if (p_u32(val, &u) && u <= 2) s_gen.start_channel = (int)u;
+        else msg("%s L%d: start_channel invalid (0/1/2 = dual)", file, line);
     } else if (!strcmp(sec, "wifi") && !strcmp(key, "ssid")) {
         if (strlen(val) >= 1 && strlen(val) <= 32) strlcpy(s_gen.ssid, val, sizeof(s_gen.ssid));
         else msg("%s L%d: ssid empty or too long", file, line);

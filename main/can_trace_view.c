@@ -43,11 +43,21 @@ typedef struct {
     int64_t  last_ts, dt_us;   // Zykluszeit
 } id_row_t;
 
-static id_row_t         *s_model;   // MAX_IDS Zeilen, 20 KB in PSRAM (interner RAM: Display-DMA + WLAN)
-static int               s_n_ids = 0;
-static SemaphoreHandle_t s_model_mtx;
+// 17.12.2026 Stufe 7: ein Modell JE KANAL (im DUAL fuellen beide Abnehmer ihr eigenes; die Anzeige zeigt einen,
+// umschaltbar ueber das Profilfeld). Einkanalig wird nur das Modell des gewaehlten Kanals gefuellt.
+static id_row_t         *s_model[CAN_CH_COUNT];   // je MAX_IDS Zeilen, 20 KB in PSRAM (interner RAM: Display-DMA + WLAN)
+static int               s_n_ids[CAN_CH_COUNT];
+static SemaphoreHandle_t s_model_mtx;            // beide Modelle
 static volatile bool     s_frozen = false;
-static uint64_t          s_total_rx = 0;   // alle empfangenen Frames (fuer Msg/s); nur unter s_model_mtx
+static uint64_t          s_total_rx[CAN_CH_COUNT];   // empfangene Frames je Kanal (fuer Msg/s); nur unter s_model_mtx
+static volatile int      s_view_ch = 0;          // DUAL: angezeigter Kanal (Profilfeld antippen)
+static uint32_t          s_clr_ovf[CAN_CH_COUNT], s_clr_qd[CAN_CH_COUNT];   // Verlustzaehler beim letzten Clear
+
+// Angezeigter Kanal: im DUAL waehlbar, sonst der gewaehlte Kanal
+int can_trace_view_channel(void)
+{
+    return can_tracer_dual_channel() >= 0 ? (s_view_ch & 1) : (can_tracer_get_channel() & 1);
+}
 
 static lv_obj_t *s_table;
 static lv_obj_t *s_stats;
@@ -71,8 +81,8 @@ static volatile bool s_phys = true;        // Daten-Spalte: true = DBC-Werte (we
 // ueberbrueckten bei dichtem CAN-FD-Bus (~300 KB/s) nur ~0,4 s, 8 MB ~27 s. Prioritaet: Trace
 // lueckenlos vor Bildrate. PSRAM hatte ~25 MB frei.
 // 17.12.2026 Stufe 6: je Aufnahmeweg ("Slot") ein eigener 8-MB-Puffer. Slot 0 = gewaehlter Kanal
-// (g_can_rx_q -> can_ingest), Slot 1 = mitlesender Kanal im Zweikanal-Betrieb (g_can_rx_q2 -> can_ingest2).
-// Einkanalig gibt es nur Slot 0 (kein zweiter Puffer belegt).
+// (g_can_rx_q -> can_ingest), Slot 1 = Partner-Kanal im Zweikanal-Betrieb (g_can_rx_q2 -> can_ingest2).
+// Stufe 7: Slot 1 wird immer angelegt (DUAL im Betrieb waehlbar); einkanalig nimmt er nicht teil.
 #if CT_VERLUST_TEST
 #define LOG_SB_SIZE  VT_SB_SIZE             // Verlust-Test: absichtlich zu klein (can_vt.h)
 #else
@@ -516,7 +526,42 @@ static void ingest_take(QueueHandle_t q, can_trace_t *e, int64_t *busy_t0)
     else if (now - *busy_t0 >= INGEST_SLICE_US) { vTaskDelay(1); *busy_t0 = esp_timer_get_time(); }
 }
 
-// ---- Ingestion-Task (gewaehlter Kanal): leert die Queue ins Modell (fasst KEIN LVGL an) ----
+// Frame ins Anzeige-Modell seines Kanals (beide Abnehmer; fasst KEIN LVGL an)
+static void model_update(const can_trace_t *e)
+{
+    int ch = e->ch & 1;
+    id_row_t *mdl = s_model[ch];
+    xSemaphoreTake(s_model_mtx, portMAX_DELAY);
+    if (!s_frozen) {                        // Freeze friert NUR die Anzeige ein, nicht das Log
+        int idx = -1;
+        for (int i = 0; i < s_n_ids[ch]; i++)
+            if (mdl[i].id == e->id && mdl[i].ext == e->ext) { idx = i; break; }
+        if (idx < 0 && s_n_ids[ch] < MAX_IDS) {
+            idx = s_n_ids[ch]++;
+            memset(&mdl[idx], 0, sizeof(id_row_t));
+            mdl[idx].id = e->id; mdl[idx].ext = e->ext;
+        }
+        if (idx >= 0) {
+            id_row_t *r = &mdl[idx];
+            if (r->last_ts) {
+                int64_t d = e->ts_us - r->last_ts;
+                r->dt_us = r->dt_us ? (r->dt_us * 3 + d) / 4 : d;  // EMA-Glaettung
+            }
+            // geaenderte Bytes markieren (nicht beim allerersten Frame der ID)
+            if (r->count > 0) {
+                for (int b = 0; b < e->len; b++)
+                    if (b >= r->len || r->data[b] != e->data[b]) r->hold[b] = CHG_HOLD;
+            }
+            r->last_ts = e->ts_us; r->fd = e->fd; r->len = e->len;
+            memcpy(r->data, e->data, e->len);
+            r->count++;
+        }
+    }
+    s_total_rx[ch]++;
+    xSemaphoreGive(s_model_mtx);
+}
+
+// ---- Ingestion-Task (gewaehlter Kanal): leert die Queue ins Modell, EVT, Datei ----
 static void ingest_task(void *arg)
 {
     can_trace_t e;
@@ -529,36 +574,7 @@ static void ingest_task(void *arg)
             vt_maybe_pause(&vt_done, VT_Q_PHASE_S, VT_Q_PAUSE_MS);
         }
 #endif
-
-        xSemaphoreTake(s_model_mtx, portMAX_DELAY);
-        if (!s_frozen) {                        // Freeze friert NUR die Anzeige ein, nicht das Log
-            int idx = -1;
-            for (int i = 0; i < s_n_ids; i++)
-                if (s_model[i].id == e.id && s_model[i].ext == e.ext) { idx = i; break; }
-            if (idx < 0 && s_n_ids < MAX_IDS) {
-                idx = s_n_ids++;
-                memset(&s_model[idx], 0, sizeof(id_row_t));
-                s_model[idx].id = e.id; s_model[idx].ext = e.ext;
-            }
-            if (idx >= 0) {
-                id_row_t *r = &s_model[idx];
-                if (r->last_ts) {
-                    int64_t d = e.ts_us - r->last_ts;
-                    r->dt_us = r->dt_us ? (r->dt_us * 3 + d) / 4 : d;  // EMA-Glaettung
-                }
-                // geaenderte Bytes markieren (nicht beim allerersten Frame der ID)
-                if (r->count > 0) {
-                    for (int b = 0; b < e.len; b++)
-                        if (b >= r->len || r->data[b] != e.data[b]) r->hold[b] = CHG_HOLD;
-                }
-                r->last_ts = e.ts_us; r->fd = e.fd; r->len = e.len;
-                memcpy(r->data, e.data, e.len);
-                r->count++;
-            }
-        }
-        s_total_rx++;
-        xSemaphoreGive(s_model_mtx);
-
+        model_update(&e);
         // --- Event-Trace: Ringpuffer (PSRAM) + Triggerpruefung; ohne EVT sofort zurueck ---
         can_evt_on_frame(&e);
         // --- SD-Logging ---
@@ -566,8 +582,8 @@ static void ingest_task(void *arg)
     }
 }
 
-// 17.12.2026 Stufe 6: Abnehmer des mitlesenden Kanals (nur Zweikanal-Betrieb): eigene Datei + eigener
-// Event-Trace, keine Anzeige (Stufe 7). Kern 0, Prioritaet wie can_ingest.
+// 17.12.2026 Stufe 6: Abnehmer des Partner-Kanals (Zweikanal-Betrieb): eigene Datei + eigener Event-Trace,
+// seit Stufe 7 auch eigene Tabelle. Kern 0, Prioritaet wie can_ingest.
 static void ingest2_task(void *arg)
 {
     can_trace_t e;
@@ -575,6 +591,7 @@ static void ingest2_task(void *arg)
     for (;;) {
         ingest_take(g_can_rx_q2, &e, &busy_t0);
         can_tracer_dual_seen(&e);                 // Pruefzaehler (Kanal, Zeitfolge, Verlustvermerke)
+        model_update(&e);
         can_evt_on_frame(&e);
         log_frame(&s_ls[1], &e, false);
     }
@@ -664,14 +681,13 @@ static bool log_open(log_slot_t *ls, int num)
     // 14.12.2026: Kommentarzeilen englisch (Pruefwerkzeuge lesen alte deutsche und neue englische Zeilen)
     // 14.12.2026: + Kanal (CAN_0/CAN_1) - waehrend REC gesperrt, gilt also fuer die ganze Datei
     // 16.12.2026: + Firmware-Version und ELF-Kennung (can_fw_desc)
-    // 16.12.2026: + "DUAL TEST " (Zweikanal-Testfirmware)
     // 17.12.2026 Stufe 6: Kanal und Profil (Cn.CFG) des Slots - im Zweikanal-Betrieb je Datei ein Kanal
-    int hlen = snprintf(hdr, sizeof(hdr), "# %s%sStart time %s (%s) at time_s=%lld.%06lld, timestamps %s, "
+    // (16.12.-17.12.2026 stand bei der Zweikanal-Testfirmware "DUAL TEST " davor; seit Stufe 7 Normalbetrieb)
+    int hlen = snprintf(hdr, sizeof(hdr), "# %sStart time %s (%s) at time_s=%lld.%06lld, timestamps %s, "
                         "channel %s, %s, %s\n"
                         "time_s;id;fmt;dlc;data\n",
                         CT_SD_STRESS ? "SD STRESS TEST " : CT_VERLUST_TEST ? "LOSS TEST " :
-                        CT_EVT_TEST ? "EVT TEST " : CT_FLOOD_TEST ? "FLOOD TEST " : "",
-                        CT_DUAL_TEST ? "DUAL TEST " : "", uhr,
+                        CT_EVT_TEST ? "EVT TEST " : CT_FLOOD_TEST ? "FLOOD TEST " : "", uhr,
                         q ? q : "no NTP", (long long)(now_us / 1000000), (long long)(now_us % 1000000),
                         can_tracer_ts_desc(), can_tracer_channel_name(ls->ch), can_fw_desc(),
                         can_cfg_profile(ls->ch)->desc);
@@ -960,12 +976,14 @@ static void logger_task(void *arg)
     }
 }
 
-// Trace-Tabelle + Zaehler leeren (nur im LVGL-Kontext aufrufen)
+// Trace-Tabellen beider Kanaele + Anzeige-Zaehler leeren (nur im LVGL-Kontext aufrufen).
+// Stufe 7: Drops-Anzeige je Kanal = fortlaufende Zaehler minus Stand beim Clear (Datei-Bilanz unberuehrt).
 static void do_clear(void)
 {
     xSemaphoreTake(s_model_mtx, portMAX_DELAY);
-    s_n_ids = 0;
+    for (int c = 0; c < CAN_CH_COUNT; c++) s_n_ids[c] = 0;
     xSemaphoreGive(s_model_mtx);
+    for (int c = 0; c < CAN_CH_COUNT; c++) can_tracer_loss_counts(c, &s_clr_ovf[c], &s_clr_qd[c]);
     g_can_drops = 0;
     g_can_hw_ovf = 0;
     lv_table_set_row_count(s_table, 1);             // nur Header behalten
@@ -1087,46 +1105,63 @@ static void sd_box_update(const can_evt_status_t *ev)
 static void refresh_cb(lv_timer_t *t)
 {
     static uint64_t last_total = 0;
-    static int      shown_prof = -1;
     char val[220];
     int  idx[MAX_IDS];
 
-    // 17.12.2026 (Stufe 5): Profil = Kanal (C0.CFG/C1.CFG). Das Feld zeigt nur noch den Profilnamen des
-    // gewaehlten Kanals (nicht bedienbar); es wechselt mit dem Kanal.
-    can_profile_t prof = can_tracer_get_profile();
-    if ((int)prof != shown_prof) {
-        shown_prof = (int)prof;
-        lv_label_set_text(s_profbtn_lbl, can_tracer_profile_name(prof));
-    }
-    const can_cfg_profile_t *pc = can_cfg_profile(prof);
     bool active = can_tracer_get_active();
     can_evt_status_t ev;
     can_evt_get_status(&ev);
+    bool dual = can_tracer_dual_channel() >= 0;
 
-    // Kanal gewechselt (vom rx_task umgesetzt)? -> anderer Bus: Tabelle leeren, Button beschriften.
+    // Betriebsart gewechselt (vom rx_task umgesetzt)? -> anderer Bus: Tabellen leeren, Button beschriften.
     // Gesperrt waehrend REC (eine Datei = ein Bus), im Aktiv-Modus und bei EVT (Trigger aus dem Kanalprofil).
-    // CAN 1 mit eigener Farbe, damit der Kanal auf einen Blick erkennbar ist; rot = Init-Fehler.
+    // Farben: CAN 0 blau, CAN 1 lila, DUAL petrol; rot = Init-Fehler eines beteiligten Kanals.
+    // Stufe 7: Reihenfolge CAN 0 -> CAN 1 -> DUAL -> CAN 0.
     {
-        static int shown_ch = -1;
+        static int shown_mode = -1;
         int  ch    = can_tracer_get_channel();
-        bool ch_ok = can_tracer_channel_ok();
-        if (ch != shown_ch) {
-            if (shown_ch >= 0) do_clear();
-            shown_ch = ch;
+        int  mode  = dual ? CAN_CH_DUAL : ch;
+        bool ch_ok = dual ? (can_tracer_ch_ok(0) && can_tracer_ch_ok(1)) : can_tracer_channel_ok();
+        if (mode != shown_mode) {
+            if (shown_mode >= 0) do_clear();
+            shown_mode = mode;
+            s_view_ch = 0;                          // DUAL beginnt mit der Ansicht CAN 0
         }
-        set_label(s_chbtn_lbl, ch == 0 ? "CAN 0" : "CAN 1");
-        lv_obj_set_style_bg_color(s_chbtn, lv_color_hex(!ch_ok ? 0xCC3030 : ch == 0 ? 0x2196F3 : 0x7B1FA2), 0);
+        set_label(s_chbtn_lbl, dual ? "DUAL" : ch == 0 ? "CAN 0" : "CAN 1");
+        lv_obj_set_style_bg_color(s_chbtn, lv_color_hex(!ch_ok ? 0xCC3030 : dual ? 0x00796B :
+                                                       ch == 0 ? 0x2196F3 : 0x7B1FA2), 0);
         if (s_logging || active || ev.on || ev.busy) lv_obj_add_state(s_chbtn, LV_STATE_DISABLED);
         else                                         lv_obj_remove_state(s_chbtn, LV_STATE_DISABLED);
     }
 
-    // Aktiv-Button: ROT = Tracer sendet/ACKt am Bus; nur bedienbar, wenn das Profil [active] konfiguriert hat
+    // 17.12.2026 (Stufe 5): Profil = Kanal (C0.CFG/C1.CFG). Einkanalig nur Anzeige (grau). Stufe 7: im DUAL
+    // Ansicht-Knopf (Antippen wechselt die Tabelle CAN 0 / CAN 1), Farbe des angezeigten Kanals.
+    int vch = can_trace_view_channel();
+    can_profile_t prof = (can_profile_t)vch;
+    {
+        static int shown_view = -1;
+        int key = dual ? 2 + vch : vch;
+        if (key != shown_view) {
+            shown_view = key;
+            char pl[40];
+            if (dual) snprintf(pl, sizeof(pl), LV_SYMBOL_EYE_OPEN " %s", can_tracer_profile_name(prof));
+            else      snprintf(pl, sizeof(pl), "%s", can_tracer_profile_name(prof));
+            lv_label_set_text(s_profbtn_lbl, pl);
+            lv_obj_set_style_bg_color(s_profbtn, lv_color_hex(!dual ? 0x455A64 : vch == 0 ? 0x2196F3 : 0x7B1FA2), 0);
+            if (dual) lv_obj_add_flag(s_profbtn, LV_OBJ_FLAG_CLICKABLE);
+            else      lv_obj_remove_flag(s_profbtn, LV_OBJ_FLAG_CLICKABLE);
+            lv_table_set_row_count(s_table, 1);     // anderer Kanal: Zeilen neu aufbauen
+        }
+    }
+    const can_cfg_profile_t *pc = can_cfg_profile(prof);
+
+    // Aktiv-Button: ROT = Tracer sendet/ACKt am Bus; nur bedienbar, wenn ein beteiligtes Profil [active] hat
     set_label(s_actbtn_lbl, active ? "ACTIVE (TX)" : "Active: off");
     lv_obj_set_style_bg_color(s_actbtn, lv_color_hex(active ? 0xCC3030 : 0x607D8B), 0);
-    if (!active && !pc->act_ok) lv_obj_add_state(s_actbtn, LV_STATE_DISABLED);
-    else                                      lv_obj_remove_state(s_actbtn, LV_STATE_DISABLED);
+    if (!active && !can_tracer_active_avail()) lv_obj_add_state(s_actbtn, LV_STATE_DISABLED);
+    else                                       lv_obj_remove_state(s_actbtn, LV_STATE_DISABLED);
 
-    // Dekodieren nur mit der DBC des aktiven Profils
+    // Dekodieren nur mit der DBC des Profils des angezeigten Kanals
     bool decode = s_phys && pc->dbc.msgs != NULL;
     set_label(s_physbtn_lbl, s_phys ? "Phys" : "Hex");
 
@@ -1137,21 +1172,24 @@ static void refresh_cb(lv_timer_t *t)
     static id_row_t *snap = NULL;
     if (!snap) snap = heap_caps_malloc(MAX_IDS * sizeof(id_row_t), MALLOC_CAP_SPIRAM);
     if (!snap) return;
+    // (Nachgluehen zaehlt nur im angezeigten Modell herunter - das andere zeigt beim Umschalten kurz alte Markierungen)
+    id_row_t *mdl = s_model[vch];
     xSemaphoreTake(s_model_mtx, portMAX_DELAY);
-    int n = s_n_ids;
+    int n = s_n_ids[vch];
     for (int i = 0; i < n; i++) idx[i] = i;          // Index nach ID sortieren (Insertion Sort)
     for (int i = 1; i < n; i++) {
-        int k = idx[i]; uint32_t key = s_model[k].id; int j = i - 1;
-        while (j >= 0 && s_model[idx[j]].id > key) { idx[j + 1] = idx[j]; j--; }
+        int k = idx[i]; uint32_t key = mdl[k].id; int j = i - 1;
+        while (j >= 0 && mdl[idx[j]].id > key) { idx[j + 1] = idx[j]; j--; }
         idx[j + 1] = k;
     }
     for (int r = 0; r < n; r++) {
-        id_row_t *src = &s_model[idx[r]];
+        id_row_t *src = &mdl[idx[r]];
         snap[r] = *src;                              // Kopie enthaelt hold VOR dem Herunterzaehlen
         for (int b = 0; b < 64; b++) if (src->hold[b]) src->hold[b]--;
     }
-    uint64_t total = s_total_rx;
+    uint64_t total = s_total_rx[vch];
     xSemaphoreGive(s_model_mtx);
+    if (lv_table_get_row_count(s_table) > (uint32_t)n + 1) lv_table_set_row_count(s_table, n + 1);   // nach Clear
 
     for (int r = 0; r < n; r++) {
         const id_row_t *m = &snap[r];
@@ -1180,23 +1218,30 @@ static void refresh_cb(lv_timer_t *t)
         set_cell(row, 5, val);
     }
 
+    static int rate_ch = -1;                         // Msg/s des angezeigten Kanals (nach Umschalten neu ansetzen)
+    if (rate_ch != vch || total < last_total) { rate_ch = vch; last_total = total; }
     uint32_t rate = (uint32_t)((total - last_total) * 10);   // pro 100ms -> pro Sekunde
     last_total = total;
-    // Drops: Queue / Chip-FIFO-Ueberlauf (Ereignisse) / Log-Puffer
+    // Drops: Queue / Chip-FIFO-Ueberlauf (Ereignisse) des angezeigten Kanals seit Clear / Log-Puffer
+    uint32_t d_ovf, d_qd;
+    can_tracer_loss_counts(vch, &d_ovf, &d_qd);
+    d_ovf -= s_clr_ovf[vch]; d_qd -= s_clr_qd[vch];
     // Verlust-Testfirmware unuebersehbar kennzeichnen (verwirft absichtlich Daten, can_vt.h)
     const char *vt = CT_VERLUST_TEST ? "LOSS TEST!  " : CT_EVT_TEST ? "EVT TEST!  " :
                      CT_FLOOD_TEST ? "FLOOD TEST!  " : "";
+    char vw[12] = "";                                // Stufe 7: im DUAL steht der angezeigte Kanal vorn
+    if (dual) snprintf(vw, sizeof(vw), "CAN %d: ", vch);
     if (s_logging) {
-        // 17.12.2026 Stufe 6: Zweikanal -> Zeilen des mitlesenden Kanals dahinter, SD-Verluste beider Dateien
+        // 17.12.2026 Stufe 6: Zweikanal -> Zeilen des Partner-Kanals dahinter, SD-Verluste beider Dateien
         char l2[32] = "";
         if (s_ls[1].on) snprintf(l2, sizeof(l2), " + %" PRIu64, lines_get(&s_ls[1]));
-        snprintf(val, sizeof(val), "%sREC %" PRIu64 "%s lines   IDs: %d   Msg/s: %" PRIu32
+        snprintf(val, sizeof(val), "%sREC %" PRIu64 "%s lines   %sIDs: %d   Msg/s: %" PRIu32
                  "   Drops: %" PRIu32 "/%" PRIu32 "/%" PRIu32 "%s",
-                 vt, lines_get(&s_ls[0]), l2, n, rate, g_can_drops, g_can_hw_ovf, log_drops_all(),
+                 vt, lines_get(&s_ls[0]), l2, vw, n, rate, d_qd, d_ovf, log_drops_all(),
                  s_frozen ? "  [FROZEN]" : "");
     } else
-        snprintf(val, sizeof(val), "%sIDs: %d   Msg/s: %" PRIu32 "   Drops: %" PRIu32 "/%" PRIu32 "   %s",
-                 vt, n, rate, g_can_drops, g_can_hw_ovf, s_frozen ? "[FROZEN]" : "live");
+        snprintf(val, sizeof(val), "%s%sIDs: %d   Msg/s: %" PRIu32 "   Drops: %" PRIu32 "/%" PRIu32 "   %s",
+                 vt, vw, n, rate, d_qd, d_ovf, s_frozen ? "[FROZEN]" : "live");
     if (active) {                                   // NM-Sendebilanz anhaengen (kurz, Platz fuer SD-Anzeige)
         uint32_t ok, fail;
         can_tracer_get_nm_tx_stats(&ok, &fail);
@@ -1314,10 +1359,21 @@ static void evt_cb(lv_event_t *e)
     can_evt_set_enabled(!can_evt_get_enabled());
 }
 
+// 17.12.2026 Stufe 7: CAN 0 -> CAN 1 -> DUAL -> CAN 0 (TWAI: nur ein Kanal, Treiber ignoriert)
 static void channel_cb(lv_event_t *e)
 {
     if (s_logging || can_tracer_get_active()) return;   // Sperre zusaetzlich zum DISABLED-Zustand
-    can_tracer_set_channel((can_tracer_get_channel() + 1) % CAN_CH_COUNT);
+    can_evt_status_t ev;
+    can_evt_get_status(&ev);
+    if (ev.on || ev.busy) return;
+    int mode = can_tracer_dual_channel() >= 0 ? CAN_CH_DUAL : can_tracer_get_channel();
+    can_tracer_set_channel((mode + 1) % (CAN_CH_DUAL + 1));
+}
+
+// 17.12.2026 Stufe 7: Profilfeld im DUAL = Ansicht CAN 0 / CAN 1 (Aufnahme laeuft fuer beide weiter)
+static void view_cb(lv_event_t *e)
+{
+    if (can_tracer_dual_channel() >= 0) s_view_ch ^= 1;
 }
 
 static void active_cb(lv_event_t *e)
@@ -1351,22 +1407,23 @@ static lv_obj_t *make_button(lv_obj_t *scr, int x, int w, lv_event_cb_t cb, cons
     return b;
 }
 
-// ---- Snapshot fuer andere Module (WLAN): kurze Sperre, nur kopieren ----
-int can_trace_view_snapshot(can_id_info_t *out, int max)
+// ---- Snapshot fuer andere Module (WLAN): kurze Sperre, nur kopieren. Stufe 7: Modell des Kanals ch ----
+int can_trace_view_snapshot(int ch, can_id_info_t *out, int max)
 {
     if (!s_model_mtx) return 0;
+    const id_row_t *mdl = s_model[ch & 1];
     int idx[MAX_IDS];
     xSemaphoreTake(s_model_mtx, portMAX_DELAY);
-    int n = s_n_ids;
+    int n = s_n_ids[ch & 1];
     for (int i = 0; i < n; i++) idx[i] = i;
     for (int i = 1; i < n; i++) {
-        int k = idx[i]; uint32_t key = s_model[k].id; int j = i - 1;
-        while (j >= 0 && s_model[idx[j]].id > key) { idx[j + 1] = idx[j]; j--; }
+        int k = idx[i]; uint32_t key = mdl[k].id; int j = i - 1;
+        while (j >= 0 && mdl[idx[j]].id > key) { idx[j + 1] = idx[j]; j--; }
         idx[j + 1] = k;
     }
     if (n > max) n = max;
     for (int r = 0; r < n; r++) {
-        const id_row_t *m = &s_model[idx[r]];
+        const id_row_t *m = &mdl[idx[r]];
         can_id_info_t  *o = &out[r];
         o->id = m->id; o->ext = m->ext; o->fd = m->fd; o->len = m->len;
         memcpy(o->data, m->data, sizeof(o->data));
@@ -1379,8 +1436,10 @@ int can_trace_view_snapshot(can_id_info_t *out, int max)
 // ---- Aufbau: nach LVGL-Init aus app_main aufrufen ----
 void can_trace_view_create(void)
 {
-    s_model     = heap_caps_calloc(MAX_IDS, sizeof(id_row_t), MALLOC_CAP_SPIRAM);
-    assert(s_model);   // 32 MB PSRAM -> scheitert nur bei kaputtem PSRAM
+    for (int c = 0; c < CAN_CH_COUNT; c++) {
+        s_model[c] = heap_caps_calloc(MAX_IDS, sizeof(id_row_t), MALLOC_CAP_SPIRAM);
+        assert(s_model[c]);   // 32 MB PSRAM -> scheitert nur bei kaputtem PSRAM
+    }
     s_model_mtx = xSemaphoreCreateMutex();
     s_sd_mtx    = xSemaphoreCreateMutex();
 
@@ -1420,8 +1479,9 @@ void can_trace_view_create(void)
     lv_obj_add_event_cb(s_logbtn, log_cb,      LV_EVENT_SHORT_CLICKED, NULL);
     lv_obj_add_event_cb(s_logbtn, log_long_cb, LV_EVENT_LONG_PRESSED,  NULL);
     lbl       = lv_obj_get_child(make_button(scr, 251,  70, phys_cb, "Phys"), 0); s_physbtn_lbl = lbl;
-    // 17.12.2026 (Stufe 5): Profilname des Kanals, nur Anzeige (grau, nicht antippbar)
-    s_profbtn = make_button(scr, 329, 110, NULL, "...");           s_profbtn_lbl = lv_obj_get_child(s_profbtn, 0);
+    // 17.12.2026 (Stufe 5): Profilname des Kanals, einkanalig nur Anzeige (grau, nicht antippbar);
+    // Stufe 7: im DUAL Ansicht-Knopf CAN 0 / CAN 1 (refresh_cb schaltet CLICKABLE um)
+    s_profbtn = make_button(scr, 329, 110, view_cb, "...");        s_profbtn_lbl = lv_obj_get_child(s_profbtn, 0);
     lv_obj_remove_flag(s_profbtn, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_set_style_bg_color(s_profbtn, lv_color_hex(0x455A64), 0);
     s_chbtn   = make_button(scr, 447,  75, channel_cb, "CAN 0");   s_chbtn_lbl   = lv_obj_get_child(s_chbtn, 0);
@@ -1482,14 +1542,14 @@ void can_trace_view_create(void)
     bool buf_ok = sdw_init(&s_ls[0].lw);
     assert(buf_ok);
     (void)buf_ok;
-    // 17.12.2026 Stufe 6: Zweikanal-Betrieb -> zweiter Aufnahmeweg gleich gross (eigene Datei). Fehlt PSRAM,
-    // laeuft der gewaehlte Kanal normal weiter (der mitlesende wird dann nur gezaehlt, nicht aufgezeichnet).
+    // 17.12.2026 Stufe 6: zweiter Aufnahmeweg gleich gross (eigene Datei des Partner-Kanals im DUAL; Stufe 7: immer
+    // angelegt, DUAL ist im Betrieb waehlbar). Fehlt PSRAM, laeuft der gewaehlte Kanal normal weiter (der Partner
+    // wird dann im DUAL nur angezeigt, nicht aufgezeichnet).
     if (g_can_rx_q2 && !CT_SD_STRESS) {
         s_ls[1].sb = xStreamBufferCreateWithCaps(LOG_SB_SIZE, 1, MALLOC_CAP_SPIRAM);
         if (!s_ls[1].sb || !sdw_init(&s_ls[1].lw)) {
             if (s_ls[1].sb) { vStreamBufferDeleteWithCaps(s_ls[1].sb); s_ls[1].sb = NULL; }
-            ESP_LOGE("canlog", "kein PSRAM fuer den zweiten Aufnahmeweg -> CAN_%d wird nicht aufgezeichnet",
-                     can_tracer_dual_channel());
+            ESP_LOGE("canlog", "kein PSRAM fuer den zweiten Aufnahmeweg -> im DUAL wird CAN_1 nicht aufgezeichnet");
             ct_err_add(CT_ERR_SD, 0, "REC: no PSRAM for the second channel, it is not recorded");
         }
     }
@@ -1503,7 +1563,7 @@ void can_trace_view_create(void)
     // 16.12.2026 (Zweikanal Stufe 4): can_ingest auf Kern 0. Kern 1 gehoert mcp_rx (hoechste Prioritaet,
     // liest beide Chips) - vorher teilten sich beide Kern 1, bei Fluten bekam can_ingest zu wenig Rechenzeit.
     xTaskCreatePinnedToCore(ingest_task, "can_ingest", 4096, NULL, 6, NULL, 0);
-    // 17.12.2026 Stufe 6: Abnehmer des mitlesenden Kanals (ersetzt den zaehlenden Platzhalter aus Stufe 4).
+    // 17.12.2026 Stufe 6: Abnehmer des Partner-Kanals (ersetzt den zaehlenden Platzhalter aus Stufe 4).
     // Auch ohne zweiten Aufnahmeweg (PSRAM fehlt) - sonst liefe g_can_rx_q2 voll.
     if (g_can_rx_q2) xTaskCreatePinnedToCore(ingest2_task, "can_ingest2", 4096, NULL, 6, NULL, 0);
     xTaskCreatePinnedToCore(logger_task, "can_log",    4096, NULL, 5, NULL, tskNO_AFFINITY);

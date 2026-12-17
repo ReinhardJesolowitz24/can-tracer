@@ -164,13 +164,27 @@ static const char *reset_reason_str(esp_reset_reason_t r)
     }
 }
 
+// 17.12.2026 Stufe 7: Kanal der Live-Ansicht aus "?ch=0/1" (nur lesend, aendert am Tracer nichts);
+// ohne/ungueltig = der auf dem Display angezeigte Kanal. Einkanalig zaehlt nur der gewaehlte Kanal.
+static int req_view_ch(httpd_req_t *req)
+{
+    char q[64] = "", v[8] = "";
+    int ch = can_trace_view_channel();
+    if (can_tracer_dual_channel() < 0) return ch;
+    if (httpd_req_get_url_query_str(req, q, sizeof(q)) == ESP_OK &&
+        httpd_query_key_value(q, "ch", v, sizeof(v)) == ESP_OK && (v[0] == '0' || v[0] == '1') && !v[1])
+        ch = v[0] - '0';
+    return ch;
+}
+
 static esp_err_t ids_get(httpd_req_t *req)
 {
     if (!http_bufs(req)) return ESP_FAIL;
-    int     n     = can_trace_view_snapshot(s_snap, SNAP_MAX);
+    int     vch   = req_view_ch(req);
+    int     n     = can_trace_view_snapshot(vch, s_snap, SNAP_MAX);
     int64_t now   = esp_timer_get_time();
-    can_profile_t prof = can_tracer_get_profile();
-    const dbc_table_t *dbt = &can_cfg_profile(prof)->dbc;  // DBC des aktiven Profils (NULL-Tabelle = keine)
+    can_profile_t prof = (can_profile_t)vch;                // Profil = Kanal (Cn.CFG)
+    const dbc_table_t *dbt = &can_cfg_profile(prof)->dbc;  // DBC des Kanalprofils (NULL-Tabelle = keine)
     bool    names = dbt->msgs != NULL;
     out_t   o     = { .b = s_outbuf };
 
@@ -212,7 +226,7 @@ static esp_err_t ids_get(httpd_req_t *req)
         out_printf(&o, ",\"ts\":{\"hw\":%s,\"err_us\":%" PRId32 ",\"resync\":%" PRIu32 ",\"fallback\":%" PRIu32
                        ",\"back\":%" PRIu32 ",\"torn\":%" PRIu32 "}", d.ts_hw ? "true" : "false", d.ts_err_us,
                    d.ts_resync, d.ts_fallback, d.ts_back, d.ts_torn);
-        // 16.12.2026 Zweikanal-Test: mitlesender Chip (nur Testfirmware build_dual / build_flood_dual)
+        // 16.12.2026 Zweikanal: Partner-Chip (nur im DUAL-Betrieb)
         if (d.dual)
             out_printf(&o, ",\"dual\":{\"ch\":%u,\"ok\":%s,\"rx\":%" PRIu64 ",\"hw_ovf\":%" PRIu32 ",\"ts_err_us\":%" PRId32
                            ",\"q_drops\":%" PRIu32 ",\"q_rx\":%" PRIu64 ",\"q_marked\":%" PRIu64 ",\"q_bad\":%" PRIu32 "}",
@@ -262,10 +276,11 @@ static esp_err_t ids_get(httpd_req_t *req)
             out_jstr(&o, sha);
             out_printf(&o, ",\"ver\":");             // 16.12.2026: Version (git describe beim Bauen), wie im Dateikopf
             out_jstr(&o, ad->version);
-            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"dt\":%s,\"errt\":%s,\"rom_patch\":%s,\"idf\":",
+            // (17.12.2026 Stufe 7: "dt" = Zweikanal-Testfirmware entfallen, DUAL ist Normalbetrieb -> "mode")
+            out_printf(&o, ",\"sdt\":%s,\"vt\":%s,\"et\":%s,\"ft\":%s,\"errt\":%s,\"rom_patch\":%s,\"idf\":",
                        CT_SD_STRESS ? "true" : "false", CT_VERLUST_TEST ? "true" : "false",
                        CT_EVT_TEST ? "true" : "false", CT_FLOOD_TEST ? "true" : "false",
-                       CT_DUAL_TEST ? "true" : "false", CT_ERR_TEST ? "true" : "false", rom_patch ? "true" : "false");
+                       CT_ERR_TEST ? "true" : "false", rom_patch ? "true" : "false");
             out_jstr(&o, ad->idf_ver);
             out_printf(&o, ",\"build\":");
             char bt[40];
@@ -345,8 +360,11 @@ static esp_err_t ids_get(httpd_req_t *req)
         }
         out_printf(&o, "]}");
     }
-    out_printf(&o, ",\"can\":%d,\"active\":%s,\"n\":%d,\"ids\":[", can_tracer_get_channel(),
-               can_tracer_get_active() ? "true" : "false", n);
+    // 17.12.2026 Stufe 7: mode = CAN0/CAN1/DUAL, ch = Kanal dieser Liste, view = auf dem Display angezeigt
+    int dch = can_tracer_dual_channel();
+    out_printf(&o, ",\"can\":%d,\"mode\":\"%s\",\"ch\":%d,\"view\":%d,\"active\":%s,\"n\":%d,\"ids\":[",
+               can_tracer_get_channel(), dch >= 0 ? "DUAL" : can_tracer_get_channel() ? "CAN1" : "CAN0", vch,
+               can_trace_view_channel(), can_tracer_get_active() ? "true" : "false", n);
     for (int i = 0; i < n; i++) {
         if (i) out_printf(&o, ",");
         out_id(&o, &s_snap[i], now, names ? dbc_find(dbt, s_snap[i].id, s_snap[i].ext) : NULL);
@@ -370,13 +388,14 @@ static esp_err_t frame_get(httpd_req_t *req)
     if (httpd_query_key_value(q, "ext", v, sizeof(v)) == ESP_OK) ext = (v[0] == '1' || v[0] == 't');
 
     if (!http_bufs(req)) return ESP_FAIL;
-    int n = can_trace_view_snapshot(s_snap, SNAP_MAX);
+    int vch = req_view_ch(req);                              // Stufe 7: &ch=0/1 im DUAL
+    int n = can_trace_view_snapshot(vch, s_snap, SNAP_MAX);
     const can_id_info_t *c = NULL;
     for (int i = 0; i < n; i++) if (s_snap[i].id == id && s_snap[i].ext == ext) { c = &s_snap[i]; break; }
     if (!c) { httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "ID not seen"); return ESP_FAIL; }
 
     int64_t now = esp_timer_get_time();
-    const dbc_msg_t *m = dbc_find(&can_cfg_profile(can_tracer_get_profile())->dbc, c->id, c->ext);
+    const dbc_msg_t *m = dbc_find(&can_cfg_profile((can_profile_t)vch)->dbc, c->id, c->ext);
     out_t o = { .b = s_outbuf };
     out_id(&o, c, now, m);
     out_printf(&o, ",\"dbc\":%s,\"signals\":[", m ? "true" : "false");

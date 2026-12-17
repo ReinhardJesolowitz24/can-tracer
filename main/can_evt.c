@@ -9,8 +9,8 @@
 //  - Ein Event waehrend einer laufenden Datei wird ignoriert (nur gezaehlt).
 // 17.12.2026 Stufe 6: ein Event-Trace JE KANAL (Zustand evt_t, Trigger aus dem Profil des Kanals Cn.CFG,
 // Dateien E0_dddd.CSV / E1_dddd.CSV mit eigener Nummer; bis v0.1.3 EVT_dddd.CSV). Einkanalig arbeitet nur
-// der gewaehlte Kanal (beide Zustaende teilen sich dann den einen Ring: Kanalwechsel ist bei EVT gesperrt),
-// im Zweikanal-Betrieb beide mit eigenem Ring.
+// der gewaehlte Kanal, im Zweikanal-Betrieb (DUAL) beide. Seit Stufe 7 (DUAL im Betrieb waehlbar) hat jeder
+// Kanal mit gueltigem [event] immer seinen eigenen Ring (Umschalten ist bei EVT gesperrt).
 // Interner RAM: nur Statusvariablen. Kein eigener Task.
 #include "can_evt.h"
 #include "can_cfg.h"              // 11.12.2026: Trigger aus [event] des Kanalprofils (SD-Karte)
@@ -19,7 +19,7 @@
 #include "can_time.h"
 #include "can_sdw.h"              // 10.12.2026: gemeinsamer ausgerichteter SD-Schreibweg + Zeilenformat
 #include "can_evt_test.h"         // 11.12.2026: nur EVT-Testfirmware (CT_EVT_TEST), sonst leer
-#include "can_tracer.h"           // 16.12.2026: CT_DUAL_TEST (Kennung im Kopf)
+#include "can_tracer.h"           // Kanalname, Betriebsart (DUAL)
 #include "can_errlog.h"           // 17.12.2026: Fehlerspeicher
 #include "esp_random.h"
 #include "bsp/esp-bsp.h"
@@ -88,7 +88,6 @@ typedef struct {
 
 static evt_t        s_ev[CAN_CH_COUNT];
 static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
-static bool         s_dual;                 // Zweikanal-Betrieb: beide Kanaele mit eigenem Ring
 static volatile uint32_t s_et_auto, s_et_ign_busy, s_et_ign_max;   // Testversion B: Bilanz (alle Kanaele)
 
 static inline uint32_t head_get(const evt_t *v)
@@ -106,36 +105,30 @@ static bool sig_invalid(const dbc_sig_t *s, int64_t raw)
     return false;
 }
 
-// Zustaende, die bei EVT EIN mitmachen: einkanalig nur der gewaehlte Kanal, zweikanalig beide
+// Zustaende, die bei EVT EIN mitmachen: einkanalig nur der gewaehlte Kanal, im DUAL beide
+// (Betriebsart zur Laufzeit; waehrend EVT an/in Arbeit ist sie gesperrt)
 static bool in_scope(const evt_t *v)
 {
-    return s_dual || v->ch == can_tracer_get_channel();
+    return can_tracer_dual_channel() >= 0 || v->ch == can_tracer_get_channel();
 }
 
 bool can_evt_init(void)
 {
-    s_dual = can_tracer_dual_channel() >= 0;
     for (int i = 0; i < CAN_CH_COUNT; i++) { s_ev[i].ch = i; s_ev[i].w.fd = -1; s_ev[i].pre_s = 10; s_ev[i].post_s = 10; }
     size_t before = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
     bool any = false;
-    can_trace_t *shared = NULL;
     for (int i = 0; i < CAN_CH_COUNT; i++) {
-        // einkanalig: ein Ring fuer beide (es arbeitet immer nur einer), sobald irgendein Profil [event] hat;
-        // zweikanalig: je Kanal mit gueltigem [event] ein eigener Ring
-        bool need = s_dual ? can_cfg_profile(i)->evt_ok
-                           : (can_cfg_profile(0)->evt_ok || can_cfg_profile(1)->evt_ok);
-        if (!need) continue;
-        can_trace_t *r = (!s_dual && shared) ? shared
-                       : heap_caps_malloc(RING_N * sizeof(can_trace_t), MALLOC_CAP_SPIRAM);
+        // je Kanal mit gueltigem [event] ein eigener Ring (Stufe 7: auch einkanalig, DUAL ist im Betrieb waehlbar)
+        if (!can_cfg_profile(i)->evt_ok) continue;
+        can_trace_t *r = heap_caps_malloc(RING_N * sizeof(can_trace_t), MALLOC_CAP_SPIRAM);
         // Dateipuffer: PSRAM, ausgerichtet (SD-DMA; NICHT newlib-malloc), siehe can_sdw.c
         if (!r || !sdw_init(&s_ev[i].w)) {
             ESP_LOGE(TAG, "kein PSRAM fuer Ringpuffer CAN_%d (%u KB) -> Event-Trace dort aus", i,
                      (unsigned)(RING_N * sizeof(can_trace_t) / 1024));
             ct_err_add(CT_ERR_EVT, i, "EVT: no PSRAM for ring buffer CAN_%d, EVT off there", i);
-            if (r && r != shared) heap_caps_free(r);
+            if (r) heap_caps_free(r);
             continue;
         }
-        if (!s_dual) shared = r;
         s_ev[i].ring = r;
 #if CT_EVT_TEST
         s_ev[i].head = ET_HEAD_START;        // Testversion B: 32-Bit-Ueberlauf ~71 s nach EVT EIN
@@ -146,9 +139,8 @@ bool can_evt_init(void)
         ESP_LOGI(TAG, "kein Profil mit gueltigem [event] -> Event-Trace aus (kein Ringpuffer)");
         return false;
     }
-    ESP_LOGI(TAG, "Event-Trace bereit (%s): Ring %u Frames = %u KB je Ring (PSRAM frei %u -> %u KB)",
-             s_dual ? "je Kanal eigener Ring" : "ein Ring, gewaehlter Kanal",
-             (unsigned)RING_N, (unsigned)(RING_N * sizeof(can_trace_t) / 1024),
+    ESP_LOGI(TAG, "Event-Trace bereit (CAN_0 %s, CAN_1 %s): Ring %u Frames = %u KB je Ring (PSRAM frei %u -> %u KB)",
+             s_ev[0].ring ? "ja" : "nein", s_ev[1].ring ? "ja" : "nein", (unsigned)RING_N, (unsigned)(RING_N * sizeof(can_trace_t) / 1024),
              (unsigned)(before / 1024), (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
     return true;
 }
@@ -320,9 +312,8 @@ static bool open_file(evt_t *v)
     const char *q = can_time_format(v->trig_ts, uhr, sizeof(uhr));
     static char hdr[640];                            // static: nur logger_task (Stack schonen)
     int n = snprintf(hdr, sizeof(hdr),
-                     "# Event %s%s%s.%s > %g %s (armed below %g %s): trigger t=%.6f s, value %s, window -%d s/+%d s"
+                     "# Event %s%s.%s > %g %s (armed below %g %s): trigger t=%.6f s, value %s, window -%d s/+%d s"
                      ", time %s (%s), timestamps %s, channel %s, %s, %s\n",
-                     CT_DUAL_TEST ? "[DUAL TEST] " : "",          // 16.12.2026: Zweikanal-Testfirmware
                      v->trig_auto ? "[EVT TEST auto] " : "", v->msg->name, v->sig->name, v->above, v->sig->unit,
                      v->below, v->sig->unit, v->trig_ts / 1e6, val, v->pre_s, v->post_s, uhr, q ? q : "no NTP",
                      can_tracer_ts_desc(), can_tracer_channel_name(v->ch), can_fw_desc(), v->prof_desc);

@@ -47,6 +47,8 @@
 <header>
   <h1>CAN-Tracer</h1>
   <span id="prof" class="badge">–</span>
+  <span id="chsel" hidden title="Both channels are recorded; this only changes what this page shows">
+    <button id="ch0">CAN 0</button><button id="ch1">CAN 1</button></span>
   <span id="akt" class="badge" hidden>ACTIVE (TX)</span>
   <span id="ids" class="badge">IDs: –</span>
   <span id="upt" class="badge">Uptime: –</span>
@@ -83,6 +85,7 @@
   </section>
 </main>
 <footer>Read-only: this page never sends anything on the CAN bus and never switches anything.
+  In DUAL mode the CAN 0 / CAN 1 buttons only change what this page shows (both channels are recorded).
   Grey = not received for a while. Orange = value changed within the last second.
   During a download the live view pauses briefly (the tracer itself keeps recording).</footer>
 <script>
@@ -93,8 +96,11 @@ const HOLD = 1000;                       // ms Nachleuchten geaenderter Werte
 let paused = false, sel = null;          // sel = {id, ext}
 const lastBytes = {}, chgBytes = {};     // je ID: letzte Bytes / Zeitpunkt der letzten Aenderung je Byte
 const lastSig = {}, chgSig = {};         // je Signal: letzter Wert / Aenderungszeit
+// Stufe 7: im DUAL eigene Kanalwahl dieser Seite (null = wie auf dem Display), shownCh = Kanal der letzten Liste
+let wantCh = null, shownCh = 0;
 
-const key = (id, ext) => id + (ext ? "x" : "");
+const key = (id, ext) => shownCh + ":" + id + (ext ? "x" : "");
+const chParam = () => wantCh === null ? "" : "ch=" + wantCh;
 
 async function getJson(url) {
   const t0 = performance.now();
@@ -121,7 +127,14 @@ function hexBytes(k, hex, now) {
 }
 
 function zeigeIds(j) {
-  $("prof").textContent = j.profile;
+  const dual = j.mode === "DUAL";
+  if (!dual) wantCh = null;
+  if (j.ch !== shownCh) { shownCh = j.ch; sel = null; $("db").innerHTML = ""; $("dt").hidden = true;
+    $("dk").className = "leer"; $("dk").textContent = "Click a row on the left to see the signals of a message."; }
+  $("chsel").hidden = !dual;
+  $("ch0").classList.toggle("on", dual && j.ch === 0);
+  $("ch1").classList.toggle("on", dual && j.ch === 1);
+  $("prof").textContent = (dual ? "DUAL · " : "") + "CAN " + j.ch + ": " + j.profile;
   $("akt").hidden = !j.active; $("akt").className = "badge act";
   $("ids").textContent = "IDs: " + j.n;
   $("upt").textContent = "Uptime: " + Math.floor(j.uptime_ms / 1000) + " s";
@@ -163,12 +176,13 @@ function zeigeFrame(j) {
 
 // Abfrage-Schleifen: naechste Anfrage erst nach Antwort (kein Stau bei langsamer Verbindung)
 async function loopIds() {
-  if (!paused) { try { zeigeIds(await getJson("/api/ids")); } catch (e) { verbindungWeg(e); } }
+  if (!paused) { try { const p = chParam(); zeigeIds(await getJson("/api/ids" + (p ? "?" + p : ""))); }
+                 catch (e) { verbindungWeg(e); } }
   setTimeout(loopIds, 1000);
 }
 async function loopFrame() {
   if (!paused && sel) {
-    try { zeigeFrame(await getJson(`/api/frame?id=${sel.id}&ext=${sel.ext ? 1 : 0}`)); }
+    try { zeigeFrame(await getJson(`/api/frame?id=${sel.id}&ext=${sel.ext ? 1 : 0}&ch=${shownCh}`)); }
     catch (e) { verbindungWeg(e); }
   }
   setTimeout(loopFrame, 500);
@@ -206,6 +220,7 @@ $("tb").addEventListener("click", ev => {
   for (const r of $("tb").rows) r.classList.toggle("sel", r === tr);
   $("db").innerHTML = ""; $("dk").textContent = "loading …";
 });
+for (const c of [0, 1]) $("ch" + c).addEventListener("click", () => { wantCh = c; });
 $("pause").addEventListener("click", () => {
   paused = !paused;
   $("pause").textContent = paused ? "Resume" : "Pause";

@@ -35,8 +35,8 @@ _Static_assert(sizeof(can_trace_t) == 80, "can_trace_t-Groesse (Queue/Ringpuffer
 
 extern QueueHandle_t     g_can_rx_q;    // Ring-Buffer Richtung UI (gewaehlter Kanal)
 // 16.12.2026 (Zweikanal Stufe 4): eigene Warteschlange fuer den zweiten Kanal - eine Flut auf einem Bus
-// verdraengt keine Frames des anderen. Heute nur in der Zweikanal-Testfirmware (sonst NULL).
-extern QueueHandle_t     g_can_rx_q2;
+// verdraengt keine Frames des anderen.
+extern QueueHandle_t     g_can_rx_q2;   // (Stufe 7: beim MCP2518FD immer angelegt, TWAI: NULL)
 extern volatile uint32_t g_can_drops;   // verworfene Frames (Queue voll, gewaehlter Kanal)
 extern volatile uint32_t g_can_hw_ovf;  // Controller-FIFO-Ueberlaeufe (Ereignisse; 0 beim TWAI-Backend)
 
@@ -58,8 +58,8 @@ const char   *can_tracer_profile_name(can_profile_t p);  // Anzeigename aus der 
 //     (nimmt nicht am Bus teil), seine Pins werden freigegeben (hochohmig mit Pull-up).
 #define CAN_CH_COUNT  2
 //     Startkanal: TRACER.CFG (start_channel).
-void can_tracer_set_channel(int ch);     // asynchron, wirkt nach wenigen ms; gesperrt im Aktiv-Modus
-int  can_tracer_get_channel(void);       // aktuell AKTIVER Kanal (0/1)
+void can_tracer_set_channel(int ch);     // 0/1 oder CAN_CH_DUAL; asynchron, wirkt nach wenigen ms; gesperrt im Aktiv-Modus
+int  can_tracer_get_channel(void);       // aktuell gewaehlter Kanal (0/1; im DUAL 0)
 bool can_tracer_channel_ok(void);        // SPI-/Init-Pruefung des aktiven Kanals bestanden
 // 14.12.2026: Name des aktiven Kanals fuer Dateikoepfe ("CAN_0"/"CAN_1" = Klemme auf dem HAT).
 // Gilt fuer die ganze Datei: Kanalwechsel ist bei laufendem REC/EVT gesperrt.
@@ -68,19 +68,20 @@ const char *can_tracer_channel_desc(void);
 // --- Aktiv-Modus (Default AUS): Tracer ACKt Frames und sendet zyklisch eine Keep-Alive-Botschaft,
 //     damit ein einzelnes Steuergeraet ohne Restbus wach bleibt. Nur erlaubt, wenn das aktive Profil
 //     einen gueltigen Abschnitt [active] hat (ID, Zyklus, Nutzdaten aus der Konfiguration).
+//     Stufe 7: im DUAL jeder Kanal, dessen Profil [active] hat (je eigene Keep-Alive).
 void can_tracer_set_active(bool on);                     // asynchron, wirkt nach wenigen ms
-bool can_tracer_get_active(void);                        // tatsaechlich aktiv (Chip im Normal-Mode)
+bool can_tracer_get_active(void);                        // tatsaechlich aktiv (irgendein Chip im Normal-Mode)
 void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail);
 
-// --- 16.12.2026 Zweikanal-Test (nur Build-Ordner build_dual / build_flood_dual, main/CMakeLists.txt):
-//     der andere Chip empfaengt parallel im Listen Only mit. Seine Frames laufen (Stufe 4) ueber die eigene
-//     Warteschlange g_can_rx_q2; seit Stufe 6 (17.12.2026) schreibt can_ingest2 sie in eine eigene Datei
-//     (Cn_dddd.CSV, gleiche Nummer wie die des gewaehlten Kanals) und in einen eigenen Event-Trace (En_dddd.CSV).
-//     Anzeige weiter nur gewaehlter Kanal (Stufe 7). Kanalwechsel ist dabei gesperrt.
-#ifndef CT_DUAL_TEST
-#define CT_DUAL_TEST 0
-#endif
-int  can_tracer_dual_channel(void);                      // mitlesender Kanal, -1 = keiner
+// --- Zweikanal-Betrieb (DUAL). 16.12.2026 als Testfirmware, seit Stufe 7 (17.12.2026) im Betrieb waehlbar:
+//     can_tracer_set_channel(CAN_CH_DUAL) bzw. TRACER.CFG start_channel = 2. Gewaehlter Kanal ist dann CAN_0
+//     (g_can_rx_q -> can_ingest), CAN_1 liest als Partner ueber g_can_rx_q2 (-> can_ingest2): eigene Datei
+//     (Cn_dddd.CSV, gleiche Nummer), eigener Event-Trace (En_dddd.CSV), eigene Tabelle (Ansicht umschaltbar).
+//     Umschalten ist im Aktiv-Modus gesperrt (REC/EVT sperren den Knopf).
+#define CAN_CH_DUAL 2
+int  can_tracer_dual_channel(void);                      // Partner-Kanal im DUAL, -1 = einkanalig
+bool can_tracer_ch_ok(int ch);                           // Init-/SPI-Pruefung eines Kanals bestanden
+bool can_tracer_active_avail(void);                      // Aktiv-Modus einschaltbar (ein beteiligter Kanal hat [active])
 const char *can_tracer_channel_name(int ch);             // "CAN_0"/"CAN_1" fuer Dateikoepfe (TWAI: on-board)
 void can_tracer_loss_counts(int ch, uint32_t *hw_ovf, uint32_t *q_drops);   // Verlustzaehler je Kanal
 void can_tracer_dual_seen(const can_trace_t *e);         // can_ingest2: entnommenen Frame pruefen/zaehlen

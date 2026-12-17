@@ -20,6 +20,8 @@ recording, so a gap in the trace never looks like a quiet bus.
 
 - **Gap-free recording to microSD** (`C0_nnnn.CSV` / `C1_nnnn.CSV`), hardware timestamps from the CAN controller,
   every lost frame is marked in the file.
+- **One or both channels**: CAN_0, CAN_1 or DUAL (both channels recorded at the same time, each into its
+  own file), selected with the channel button.
 - **Event trace**: a DBC signal crossing a threshold writes the frames from *n* seconds before to
   *n* seconds after the event into its own file (`E0_nnnn.CSV` / `E1_nnnn.CSV`).
 - **Live view** on the display: message list with rates, raw hex or decoded DBC signals.
@@ -45,7 +47,7 @@ Freeze, Clear, REC, Phys/Hex, profile, channel, active mode, Wi-Fi, event trace.
 |---|---|
 | Classic CAN 500 kbit/s, ~920 frames/s | long runs of 2 h, 6.1 h and 7.6 h without frame loss, 1 GiB file change, 20+ event files checked against the main recording |
 | CAN FD | configuration and bit timing implemented, no load test yet |
-| Channels | the HAT has two channels; **one channel is active at a time** (selected on the display) |
+| Channels | the HAT has two channels: CAN_0, CAN_1 or both at the same time (DUAL), selected on the display; DUAL tested with both channels on the same Classic CAN bus (1000 s, and a 38-minute bus flood test without loss; see [Dual-channel mode](#dual-channel-mode-dual)) |
 | User interface | display and web page in English; serial log and code comments are in German |
 
 ## Hardware
@@ -260,8 +262,9 @@ directory of the card and adapt them.
 - **8.3 file names** (FAT without long file names), e.g. `MYBUS.DBC`.
 - **Read only at start-up.** Changes take effect after a restart; the card is never read during recording.
 - **One profile per channel:** CAN_0 always uses `C0.CFG`, CAN_1 always `C1.CFG`. The channel button
-  (CAN_0 / CAN_1) switches the profile with the channel; the field next to it shows the `name` of the
-  active profile (not a button any more).
+  (CAN 0 → CAN 1 → DUAL) switches the profile with the channel; the field next to it shows the `name` of
+  the profile of the channel shown in the table. In DUAL mode this field is a button: tap it to show the
+  other channel (eye symbol, blue = CAN 0, purple = CAN 1). Both channels are recorded either way.
 - Up to firmware v0.1.3 the profiles were called `DBC1.CFG` / `DBC2.CFG` and could be switched
   independently of the channel (`start_profile` in `TRACER.CFG`). These files are no longer read:
   rename them to `C0.CFG` / `C1.CFG`. A remaining `start_profile` line is reported and ignored.
@@ -286,7 +289,7 @@ directory of the card and adapt them.
 
 | Section | Key | Meaning | Default |
 |---|---|---|---|
-| general | start_channel | 0 = CAN_0, 1 = CAN_1 | 0 |
+| general | start_channel | 0 = CAN_0, 1 = CAN_1, 2 = DUAL (both channels) | 0 |
 | wifi | ssid, password | Wi-Fi credentials (**plain text on the card**) | – (Wi-Fi button disabled) |
 | wifi | ntp_server | NTP server (IP or name) | gateway from DHCP |
 | wifi | timezone | POSIX TZ string, e.g. `CET-1CEST,M3.5.0,M10.5.0/3` | `CET-1CEST,M3.5.0,M10.5.0/3` |
@@ -339,7 +342,7 @@ network management of that ECU.
 
 - **Numbering:** REC starts with the lowest number *nnnn* for which both `C0_nnnn.CSV` and
   `C1_nnnn.CSV` are free, also when only one channel is recorded. A number therefore stands for one
-  recording; with two channels (dual-channel test, see below) both files have the same number. Event
+  recording; with two channels (DUAL, see below) both files have the same number. Event
   files are numbered per channel. Existing files are never overwritten.
 - While an event file is being written it is called `En_nnnn.TMP`; it is renamed to `.CSV` when complete.
 - Firmware up to v0.1.3 wrote `CAN_nnnn.CSV` and `EVT_nnnn.CSV`. These files are still listed, can be
@@ -383,6 +386,41 @@ Format: one frame per line, columns `time_s;id;fmt;dlc;data`, e.g.
   `fw.elf` in `/api/ids`). Firmware up to v0.1.3 writes no version.
   Firmware before 14.12.2026 wrote these lines in German (and without the channel); the check tools read both.
 
+### Dual-channel mode (DUAL)
+
+The channel button cycles **CAN 0 → CAN 1 → DUAL**; `start_channel = 2` in `TRACER.CFG` starts in DUAL.
+Switching is blocked while REC, EVT or the active mode is on. In DUAL both MCP2518FD receive at the same
+time, and each channel has its own path from the chip to the card: its own receive queue (a flood on one
+bus cannot push out frames of the other), its own 8 MB SD buffer and its own file.
+
+- **REC** writes `C0_nnnn.CSV` and `C1_nnnn.CSV` with the same number, each with its own header (channel,
+  profile `Cn.CFG`) and a closing line with the losses of that channel.
+- **EVT** arms the trigger of each channel from its own profile and writes `E0_nnnn.CSV` / `E1_nnnn.CSV`;
+  a channel whose profile has no `[event]` section takes no part.
+- **Active mode** switches every channel whose profile has an `[active]` section; each sends its own
+  keep-alive message. If both channels are connected to the **same** bus, enable `[active]` in only one
+  profile: otherwise two nodes send the same keep-alive message.
+- **Display:** the table shows one channel. The profile field becomes a button (eye symbol, blue = CAN 0,
+  purple = CAN 1): tap it to show the other channel. The status line starts with the channel shown; its
+  IDs, rate and drops belong to that channel, REC shows the lines of both files (`REC x + y lines`).
+- **Web page:** buttons CAN 0 / CAN 1 next to the profile choose the channel shown on the page (only on
+  the page, the tracer is not switched). `/api/ids?ch=0|1` and `/api/frame?…&ch=0|1` select the channel;
+  without `ch` the channel shown on the display is used. `mode` is `CAN0`, `CAN1` or `DUAL`, `ch` the
+  channel of the list, `view` the channel on the display.
+- **Diagnostics in `/api/ids`:** `log` = recording of CAN_0, `log1` = recording of CAN_1, `evt.ch[n]` =
+  event trace of CAN_*n*, `dual` = receive counters of CAN_1 (`rx` frames read, `q_rx` taken from the
+  queue, `q_drops` dropped because the queue was full, `q_marked` sum of the loss marks carried by the
+  frames – must equal `q_drops` –, `q_bad` frames with the wrong channel or a timestamp going backwards –
+  must stay 0).
+
+With both channels on the same bus, both files contain the same frames, except the keep-alive frames
+(received only by the other chip) and the frames sent while a switching controller was not receiving
+(1–2 ms when the active mode is switched on, seen only by the other chip). On the test bench (Classic CAN
+500 kbit/s, ~917 frames/s) a 1000-second recording had 916,704 identical frames in both files with a
+timestamp difference of 1 µs (median, at most 6 µs); see the bus flood test below for the result under
+load. These tests were made with the dual-channel test firmware of 16./17.12.2026, which used the same
+receive and recording path; from 17.12.2026 DUAL is part of the normal firmware.
+
 ## Wi-Fi and web page
 
 Wi-Fi is switched on with a button on the display (off by default) and connects to the network
@@ -392,8 +430,8 @@ no CAN transmission, no switching, no deleting.
 | URL | Content |
 |---|---|
 | `/` | web page: live messages, decoded signals, list of recordings |
-| `/api/ids` | JSON: message list with rates, status, configuration summary, firmware (`fw.ver`, `fw.elf`), receive diagnostics (`rd`, see below) |
-| `/api/frame?id=…&ext=0\|1` | JSON: last frame of one message (decoded if a DBC is loaded) |
+| `/api/ids[?ch=0\|1]` | JSON: message list with rates, status, configuration summary, firmware (`fw.ver`, `fw.elf`), receive diagnostics (`rd`, see below); `ch` only in DUAL |
+| `/api/frame?id=…&ext=0\|1[&ch=0\|1]` | JSON: last frame of one message (decoded if a DBC is loaded) |
 | `/api/logs` | JSON: files on the SD card |
 | `/log/<name>` | download of a recording (blocked while REC is running) |
 | `/api/errors` | JSON: error memory (last 16 problems, see below) |
@@ -461,34 +499,19 @@ pinned on purpose (Waveshare BSP 2.0.0, esp_lvgl_port < 2.9, esp_hosted 1.4.7 ma
 firmware of the ESP32-C6).
 
 The build directory name selects a test variant (see `main/CMakeLists.txt`): `build` is the normal
-firmware; `build_sdt`, `build_vt`, `build_evt`, `build_flood`, `build_swts`, `build_dbct`,
-`build_dual`, `build_flood_dual` are test builds (SD stress test, loss test, event test, bus flood test,
-software timestamps, DBC parser comparison, dual-channel receive test, bus flood test with dual-channel
-receive).
-
-The **dual-channel test** (`build_dual`, `build_flood_dual`) records both HAT channels at the same time.
-The selected channel works as usual (display, REC, EVT); the other MCP2518FD receives in listen-only
-mode. Its frames go through their own receive queue (each channel has one, so a flood on one bus cannot
-push out frames of the other) and their own 8 MB SD buffer into their own file: REC writes
-`C0_nnnn.CSV` and `C1_nnnn.CSV` with the same number, each with its own header (channel, profile
-`Cn.CFG`) and closing line with the losses of that channel. EVT arms the trigger of each channel from its
-own profile and writes `E0_nnnn.CSV` / `E1_nnnn.CSV`; a channel whose profile has no `[event]` section
-takes no part. The display still shows only the selected channel. With both channels on the same bus,
-both files must contain the same frames (plus the keep-alive frames the active channel sends, which only
-the other chip receives). The receive counters of the second channel are shown in `/api/ids` as `dual`
-(`rx` frames read, `q_rx` taken from the queue, `q_drops` dropped because the queue was full,
-`q_marked` sum of the loss marks carried by the frames - must equal `q_drops` -, `q_bad` frames with the
-wrong channel or a timestamp going backwards - must stay 0); its recording as `log1`, its event trace as
-`evt.ch[n]`. Recordings are marked `DUAL TEST` in the header, and channel switching is blocked.
+firmware; `build_sdt`, `build_vt`, `build_evt`, `build_flood`, `build_swts`, `build_dbct` are test
+builds (SD stress test, loss test, event test, bus flood test, software timestamps, DBC parser
+comparison). The dual-channel test builds `build_dual` / `build_flood_dual` of 16./17.12.2026 are no
+longer needed: DUAL is part of the normal firmware (see [Dual-channel mode](#dual-channel-mode-dual)),
+and the bus flood test in DUAL is `build_flood` with the channel button on DUAL.
 
 Task layout: `mcp_rx` (reads the chips, highest priority) runs alone on core 1; `can_ingest` (frames into
 the display model, event ring buffer and the SD stream buffer) runs on core 0 together with the display
-(in the dual-channel test `can_ingest2` does the same for the second channel, without the display)
-and WLAN. Up to firmware 1b8ba5b both shared core 1, and reading two chips left too little time for
-`can_ingest` during floods. Each receive queue holds 1600 frames (125 KB in PSRAM; up to v0.1.3 256 frames
-in internal RAM), enough for ~230 ms at ~6850 frames/s. In the dual-channel test the two 20 KB queues in
-internal RAM had left only ~1 KB of DMA-capable internal memory; an SD write then failed with an I/O error
-while the web server was answering a request.
+(in DUAL `can_ingest2` does the same for CAN_1) and WLAN. Up to firmware 1b8ba5b both shared core 1, and
+reading two chips left too little time for `can_ingest` during floods. Each receive queue holds 1600
+frames (125 KB in PSRAM; up to v0.1.3 256 frames in internal RAM), enough for ~230 ms at ~6850 frames/s.
+In the dual-channel test the two 20 KB queues in internal RAM had left only ~1 KB of DMA-capable internal
+memory; an SD write then failed with an I/O error while the web server was answering a request.
 
 The **bus flood test** (`build_flood`) is meant as a regression test before a release. On a bench where
 the tracer is the only node besides the ECU that acknowledges frames, switch the active mode on: the
@@ -496,13 +519,11 @@ test firmware then switches it off for 0.3–4 s and on again for 4–10 s at ra
 ECU repeats the frame it was sending because nobody acknowledges it (~3600–6850 frames/s at
 500 kbit/s, depending on the frame length). Record with REC and check the file with the tools below:
 every loss must be marked. On the test bench all floods (up to ~6850 frames/s) were recorded without
-loss. With `build_flood_dual` and the receive queues of 256 frames a 30-minute run with ~200 floods up
-to ~6850 frames/s lost 27 frames on the recording channel in a single flood (marked) and none on the
-other channel; with 1600 frames per queue a 38-minute run with 254 floods up to ~6800 frames/s and 509
-switches lost nothing on either channel (both files written, all event files of both channels contained
-in the recording of their channel). Both files contain the same frames except the keep-alive frames
-(received only by the other chip) and the frames sent while the switching controller was not receiving
-(1–2 ms when switching on, seen only by the other chip). Every switch appears as a `# MODE:` line; pauses directly before such a line are the ECU
+loss. With both channels recorded (dual-channel test firmware, only CAN_0 in active mode) and the receive
+queues of 256 frames, a 30-minute run with ~200 floods up to ~6850 frames/s lost 27 frames on CAN_0 in a
+single flood (marked) and none on CAN_1; with 1600 frames per queue a 38-minute run with 254 floods up to
+~6800 frames/s and 509 switches lost nothing on either channel (both files written, all event files of
+both channels contained in the recording of their channel). Every switch appears as a `# MODE:` line; pauses directly before such a line are the ECU
 going silent without acknowledgement, and a pause of up to 250 ms within the first lines after "active
 mode on" is the ECU resuming its schedule after the flood (measured ~120 ms). `check_losses.py` does not
 count either as a loss. The test firmware adds a measurement

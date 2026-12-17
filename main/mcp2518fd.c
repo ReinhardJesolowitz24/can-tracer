@@ -15,6 +15,9 @@
 //              2x 26 alte Frames in der Datei).
 //  2026-12-16: SPI-Takt 10 -> 16 MHz (Datenblatt: <= 0,85 x SYSCLK/2 = 17 MHz) + laufende Leitungspruefung
 //              (spi_check, 1x/s je Chip, Zaehler spi_err).
+//  2026-12-17: Stufe 7: Zweikanal-Betrieb (DUAL) im laufenden Betrieb waehlbar (CAN 0 -> CAN 1 -> DUAL), statt
+//              eigener Testfirmware. Im DUAL ist CAN_0 der gewaehlte Kanal (s_c), CAN_1 der Partner (s_c2).
+//              Aktiv-Modus im DUAL fuer jeden Kanal, dessen Profil [active] hat (je eigene Keep-Alive).
 //
 //  Fuellt dieselbe g_can_rx_q / can_trace_t wie das TWAI-Backend, damit
 //  can_trace_view.c unveraendert bleibt.
@@ -162,6 +165,9 @@ typedef struct {
     volatile uint64_t      rx_shadow;      // unter s_cnt_mux (64 Bit, siehe rx_count)
     volatile uint32_t      ovf_shadow;
     volatile uint32_t      q_drops_shadow; // Stufe 4: verworfen, weil q voll war
+    // 17.12.2026 Stufe 7: Verluste dieses Chips fortlaufend, egal in welcher Rolle (Clear nullt sie nicht) ->
+    // Abschlusszeile der Datei und Drops-Anzeige je Kanal. Nur rx_task schreibt.
+    volatile uint32_t      tot_drops, tot_ovf;
     QueueHandle_t          q;              // Stufe 4: Ziel-Warteschlange dieses Chips (nur rx_task liest das Feld)
     // Bus-Profile: Timing-Register @ SYSCLK 40 MHz kommen aus can_cfg (aus Bitrate/Abtastpunkt berechnet,
     // Felder = Wert-1: BRP|TSEG1|TSEG2|SJW). Beispiel 500k/75 % -> 80 tq, NBTCFG 0x003A1313.
@@ -225,7 +231,7 @@ typedef struct {
 
 static mcp_ch_t           s_chs[CAN_CH_COUNT];
 static mcp_ch_t *volatile s_c = &s_chs[0];      // aktiver Kanal (nur rx_task schaltet um, ausser beim Start)
-static mcp_ch_t *volatile s_c2 = NULL;          // 16.12.2026 Zweikanal-Test: mitlesender Chip (sonst NULL)
+static mcp_ch_t *volatile s_c2 = NULL;          // 16.12.2026 Zweikanal: Partner-Chip (sonst NULL; nur rx_task setzt)
 static SemaphoreHandle_t  s_rx_wake;            // INT eines beliebigen Chips -> rx_task
 
 // Summe eines Zaehlers ueber alle Kanaele. Die Diagnose zeigt Summen, damit die Werte wie bisher ueber einen
@@ -235,15 +241,12 @@ static SemaphoreHandle_t  s_rx_wake;            // INT eines beliebigen Chips ->
 static const char *TAG = "mcp2518fd";
 
 QueueHandle_t     g_can_rx_q   = NULL;
-QueueHandle_t     g_can_rx_q2  = NULL;   // 16.12.2026 Stufe 4: zweiter Kanal (nur Zweikanal-Test, sonst NULL)
-volatile uint32_t g_can_drops  = 0;   // Queue zum UI voll
-volatile uint32_t g_can_hw_ovf = 0;   // Chip-FIFO uebergelaufen (Ereignisse, >=1 Frame verloren)
-// 17.12.2026 Stufe 6: dieselben Verluste des gewaehlten Kanals fortlaufend - Clear (Anzeige) nullt nur g_*,
-// die Abschlusszeile einer Aufnahme rechnet mit diesen (sonst fehlten Verluste vor einem Clear in der Bilanz)
-static volatile uint32_t s_tot_drops, s_tot_hw_ovf;
+QueueHandle_t     g_can_rx_q2  = NULL;   // 16.12.2026 Stufe 4: Partner-Kanal im Zweikanal-Betrieb (Stufe 7: immer angelegt)
+volatile uint32_t g_can_drops  = 0;   // Queue zum UI voll (gewaehlter Kanal; Clear nullt)
+volatile uint32_t g_can_hw_ovf = 0;   // Chip-FIFO uebergelaufen (Ereignisse, >=1 Frame verloren; gewaehlter Kanal)
 
 static portMUX_TYPE       s_cnt_mux  = portMUX_INITIALIZER_UNLOCKED;
-// 16.12.2026 Stufe 4: Abnehmer der zweiten Warteschlange (dual_sink_task, nur Zweikanal-Test)
+// 16.12.2026 Stufe 4: Pruefzaehler des Abnehmers der zweiten Warteschlange (seit Stufe 6 can_ingest2)
 static uint64_t           s_q2_rx, s_q2_marked;      // unter s_cnt_mux (64 Bit)
 static volatile uint32_t  s_q2_bad;
 #define RX_SLICE_US 5000                              // max. am Stueck in der Lese-Schleife, danach Anforderungen pruefen und sofort weiter
@@ -266,7 +269,7 @@ static uint64_t rx_count_sum(void)
 // spaeter mit der Flut beginnt -> genau dann wurde ausgegeben, mcp_rx stand ~10 ms, 26 Frames gelesen, Rest weg.
 // Jetzt: Text hier nur formatieren und ohne Warten in eine Queue legen; ausgegeben wird im Task mcp_log
 // (niedrige Prioritaet, Kern 0). Queue voll -> Zeile verworfen und gezaehlt (nur Diagnose, kein CAN-Verlust).
-#define DLOG_N       8
+#define DLOG_N       16          // 17.12.2026 Stufe 7: 8 -> 16 (Start beider Chips im DUAL), Queue im PSRAM
 typedef struct { esp_log_level_t lvl; char txt[120]; } dlog_t;
 static QueueHandle_t     s_dlog_q    = NULL;
 static volatile uint32_t s_dlog_lost = 0;
@@ -319,7 +322,8 @@ static void rx_drain_before_switch(mcp_ch_t *c)
     c->last_drain_us = (uint32_t)(esp_timer_get_time() - t0);
     if (c->last_drain_ok) return;
     if (c->shadow) c->ovf_shadow++;                  // mitlesender Chip: eigener Zaehler (Stufe 4: Markierung
-    else         { g_can_hw_ovf++; s_tot_hw_ovf++; } // geht in seine Warteschlange)
+    else           g_can_hw_ovf++;                   // geht in seine Warteschlange)
+    c->tot_ovf++;
     c->mark_hw = true;
     dlog(ESP_LOG_WARN, "Umschalten: Chip-FIFO nicht leer (Dauerflut) -> Rest verworfen, als FIFO-Verlust vermerkt");
 }
@@ -782,7 +786,8 @@ static void bus_attach(mcp_ch_t *c)
     // Sonst holt und gibt spi_device_polling_transmit die Bus-Sperre bei JEDEM Transfer (2-3 je Frame).
     ESP_ERROR_CHECK(spi_device_acquire_bus(h, portMAX_DELAY));
     spi_device_get_actual_freq(h, &c->spi_khz);
-    ESP_LOGI(TAG, "CAN_%d: SPI%d, Takt %d kHz", c->idx, c->host + 1, c->spi_khz);
+    // 17.12.2026 Stufe 7: dlog statt direkter Ausgabe - beim ersten DUAL empfaengt der andere Chip schon (s. mcp_init)
+    dlog(ESP_LOG_INFO, "CAN_%d: SPI%d, Takt %d kHz", c->idx, c->host + 1, c->spi_khz);
 
     gpio_config_t io = {
         .pin_bit_mask = 1ULL << p->irq, .mode = GPIO_MODE_INPUT,
@@ -825,6 +830,85 @@ static void mcp_switch_channel(int ch)
     dlog(ESP_LOG_WARN, "Kanal aktiv: CAN_%d (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d), Profil %s, %s",   // dlog: s. mcp_init
          ch, n->pins->sclk, n->pins->mosi, n->pins->miso, n->pins->cs, n->pins->irq,
          can_cfg_profile(n->profile)->name, n->ok ? "Listen Only" : "INIT FEHLERHAFT");
+}
+
+// ---------- 17.12.2026 Stufe 7: Zweikanal-Betrieb (DUAL) im laufenden Betrieb ----------
+// Der Partner-Chip (der andere Kanal) liest mit eigener Warteschlange g_can_rx_q2 (-> can_ingest2: eigene Datei,
+// eigener Event-Trace, eigene Tabelle). Nur rx_task (bzw. beim Start vor dessen Start). Im Aktiv-Modus gesperrt,
+// REC/EVT sperren den Knopf.
+static void dual_on(void)
+{
+    if (s_c2) return;
+    mcp_ch_t *c2 = &s_chs[1 - s_c->idx];
+    c2->ok         = false;
+    c2->q          = g_can_rx_q2;
+    c2->shadow     = true;
+    c2->mark_hw    = false;               // nichts vom frueheren Einsatz als gewaehlter Kanal mitnehmen
+    c2->lost_q     = 0;
+    c2->mode_ev    = CT_MODE_EV_NONE;
+    c2->mode_multi = false;
+    c2->rx_more    = false;
+    bus_attach(c2);                       // nur beim ersten Mal
+    c2->ok = mcp_init(c2);
+    if (!c2->ok) ct_err_add(CT_ERR_CAN, c2->idx, "CAN_%d: init failed for DUAL (SPI/mode/readback)", c2->idx);
+    s_c2 = c2;                            // ab jetzt liest rx_task ihn mit (auch bei Init-Fehler: ok = false -> nicht)
+    dlog(ESP_LOG_WARN, "DUAL: CAN_%d + CAN_%d (Partner %s, eigene Warteschlange -> eigene Datei)", s_c->idx,
+         c2->idx, c2->ok ? "Listen Only" : "INIT FEHLERHAFT -> wird nicht gelesen");
+}
+
+static void dual_off(void)
+{
+    mcp_ch_t *c2 = s_c2;
+    if (!c2) return;
+    s_c2 = NULL;                          // rx_task liest ihn ab sofort nicht mehr
+    mcp_reset(c2);                        // Config-Mode, INT aus, kein Busverkehr (SPI-Bus bleibt angeschlossen)
+    c2->ok         = false;
+    c2->shadow     = false;
+    c2->q          = g_can_rx_q;          // falls er spaeter gewaehlter Kanal wird
+    c2->mark_hw    = false;
+    c2->lost_q     = 0;
+    c2->mode_ev    = CT_MODE_EV_NONE;
+    c2->mode_multi = false;
+    c2->rx_more    = false;
+    dlog(ESP_LOG_WARN, "DUAL aus: nur noch CAN_%d", s_c->idx);
+}
+
+// Betriebsart: 0/1 = ein Kanal, CAN_CH_DUAL = beide (gewaehlter Kanal dann immer CAN_0, Partner CAN_1)
+static void mcp_switch_mode(int m)
+{
+    if (m == CAN_CH_DUAL) {
+        if (s_c2) return;
+        if (s_c->idx != 0) mcp_switch_channel(0);
+        dual_on();
+    } else {
+        dual_off();
+        mcp_switch_channel(m);
+    }
+}
+
+// ---------- Aktiv-Modus fuer alle beteiligten Kanaele (Stufe 7) ----------
+static inline bool act_cfg(const mcp_ch_t *c) { return can_cfg_profile(c->profile)->act_ok; }
+static bool any_active(void)
+{
+    mcp_ch_t *c2 = s_c2;
+    return s_c->active || (c2 && c2->active);
+}
+// Ein: jeder beteiligte Kanal, dessen Profil [active] hat (Partner nur mit bestandener Init). Aus: alle.
+static void set_active_all(bool on)
+{
+    mcp_ch_t *cs[2] = { s_c, s_c2 };
+    for (int i = 0; i < 2; i++) {
+        mcp_ch_t *x = cs[i];
+        if (!x || (on && (!act_cfg(x) || (x->shadow && !x->ok)))) continue;
+        if (on != x->active) mcp_switch_active(x, on);
+    }
+}
+// Fuehrender Kanal fuer den Flut-Test (Messzeile, Zustand): gewaehlter Kanal, wenn er [active] hat, sonst Partner
+static mcp_ch_t *act_lead(void)
+{
+    mcp_ch_t *c2 = s_c2;
+    if (act_cfg(s_c) || !c2 || !act_cfg(c2)) return s_c;
+    return c2;
 }
 
 // ---------- INT-Handler + RX-Task ----------
@@ -941,9 +1025,12 @@ int ft_take_lines(char *buf, size_t size)
     }
 }
 
-// Flut-Test (can_flood_test.h): Aktiv-Modus zufaellig aus/an, solange der Bediener ihn eingeschaltet hat
-static void ft_tick(mcp_ch_t *c)
+// Flut-Test (can_flood_test.h): Aktiv-Modus zufaellig aus/an, solange der Bediener ihn eingeschaltet hat.
+// 17.12.2026 Stufe 7: schaltet wie der Knopf alle beteiligten Kanaele mit [active]; Zustand und Messzeile vom
+// fuehrenden Kanal (act_lead).
+static void ft_tick(void)
 {
+    mcp_ch_t *c = act_lead();
     int64_t now = esp_timer_get_time();
     if (s_ft_start) { s_ft_start = false; s_ft_next_us = 0; }
     if (s_ft_next_us == 0) {                              // gerade gestartet
@@ -965,13 +1052,13 @@ static void ft_tick(mcp_ch_t *c)
     if (c->active) {
         uint32_t off = ft_rand_ms(FT_OFF_MIN_MS, FT_OFF_MAX_MS);
         s_ft_cycles++;
-        mcp_switch_active(c, false);
+        set_active_all(false);
         ft_publish(c, false, off);
         dlog(ESP_LOG_WARN, "FLUT-TEST: Zyklus %" PRIu32 ", Aktiv aus fuer %" PRIu32 " ms", s_ft_cycles, off);
         s_ft_next_us = now + (int64_t)off * 1000;
     } else {
         uint32_t on = ft_rand_ms(FT_ON_MIN_MS, FT_ON_MAX_MS);
-        mcp_switch_active(c, true);
+        set_active_all(true);
         if (!c->active) {
             s_ft_armed = false;
             dlog(ESP_LOG_ERROR, "FLUT-TEST beendet: Aktiv-Modus liess sich nicht wieder einschalten");
@@ -1016,17 +1103,16 @@ static void rx_task(void *arg)
         bool more = c->rx_more || (c2 && c2->rx_more);
         xSemaphoreTake(s_rx_wake, more ? 0 : pdMS_TO_TICKS(RX_POLL_MS));
 
-        int rc = s_req_ch;                                   // Kanalwechsel angefordert?
+        int rc = s_req_ch;                                   // Kanal/DUAL angefordert? (Stufe 7)
         if (rc >= 0) {
             s_req_ch = -1;
-            if (c->active) dlog(ESP_LOG_WARN, "Kanalwechsel im Aktiv-Modus gesperrt");
-            else if (c2)   dlog(ESP_LOG_WARN, "Kanalwechsel im Zweikanal-Test gesperrt");
-            else         { mcp_switch_channel(rc); c = s_c; }
+            if (any_active()) dlog(ESP_LOG_WARN, "Kanalwechsel im Aktiv-Modus gesperrt");
+            else            { mcp_switch_mode(rc); c = s_c; c2 = s_c2; }
         }
-        int ra = s_req_active;                               // Aktiv-Modus an/aus?
-        if (ra >= 0) { s_req_active = -1; if ((bool)ra != c->active) mcp_switch_active(c, ra); }
+        int ra = s_req_active;                               // Aktiv-Modus an/aus? (alle Kanaele mit [active])
+        if (ra >= 0) { s_req_active = -1; set_active_all(ra); }
 #if CT_FLOOD_TEST
-        if (s_ft_armed) ft_tick(c);
+        if (s_ft_armed) ft_tick();
 #endif
 
 #if CT_HW_TS
@@ -1042,10 +1128,13 @@ static void rx_task(void *arg)
             if (c2) spi_check(c2);
         }
 
-        if (c->active && esp_timer_get_time() >= c->next_nm_us) {
-            c->next_nm_us += (int64_t)can_cfg_profile(c->profile)->act_cycle_ms * 1000LL;
-            if (c->next_nm_us < esp_timer_get_time()) c->next_nm_us = esp_timer_get_time();  // kein Nachholen
-            mcp_nm_tick(c);
+        // Keep-Alive je aktivem Kanal (Stufe 7: im DUAL auch der Partner, mit seinem eigenen Profil)
+        for (int k = 0; k < 2; k++) {
+            mcp_ch_t *x = k ? c2 : c;
+            if (!x || !x->active || esp_timer_get_time() < x->next_nm_us) continue;
+            x->next_nm_us += (int64_t)can_cfg_profile(x->profile)->act_cycle_ms * 1000LL;
+            if (x->next_nm_us < esp_timer_get_time()) x->next_nm_us = esp_timer_get_time();  // kein Nachholen
+            mcp_nm_tick(x);
         }
 
 #if CT_VERLUST_TEST
@@ -1083,7 +1172,8 @@ static inline void rx_count_frame(mcp_ch_t *c)
 }
 static inline void rx_count_drop(mcp_ch_t *c)
 {
-    if (c->shadow) c->q_drops_shadow++; else { g_can_drops++; s_tot_drops++; }
+    if (c->shadow) c->q_drops_shadow++; else g_can_drops++;
+    c->tot_drops++;
 }
 // 17.12.2026 Fehlerspeicher: Beginn einer Verlustserie (Warteschlange voll). Gleiche Folgeeintraege zaehlt
 // ct_err_add nur hoch. Kostet einige us (CRC + Cache-Rueckschreiben), daher nur am Beginn einer Serie.
@@ -1106,7 +1196,8 @@ static bool rx_read_fifo(mcp_ch_t *c, int64_t budget_us)
         uint32_t sta = su[0] | (su[1] << 8) | (su[2] << 16) | ((uint32_t)su[3] << 24);
         if (sta & (1u << 3)) {                           // RXOVIF: Chip-FIFO war voll
             if (c->shadow) c->ovf_shadow++;              // mitlesender Chip: eigener Zaehler
-            else         { g_can_hw_ovf++; s_tot_hw_ovf++; }
+            else           g_can_hw_ovf++;
+            c->tot_ovf++;
             c->mark_hw = true;                           // naechster gelesene Frame traegt die Markierung
             ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: chip FIFO overflow (marked in the file)", c->idx);
             reg_write32(c, REG_C1FIFOSTA1, 0);           // RXOVIF loeschen (Rest read-only)
@@ -1319,11 +1410,12 @@ static void diag_task(void *arg)
 // des zaehlenden Platzhalters aus Stufe 4. Die Pruefungen bleiben: Kanal stimmt, Zeit laeuft nicht rueckwaerts,
 // Verlust-Vermerke addieren sich zu den Verlusten der Warteschlange (Zaehler s_q2_* oben, /api/ids dual).
 // Nur aus can_ingest2 aufrufen (ein Aufrufer -> last_ts ohne Sperre).
+// Stufe 7: Partner ist immer CAN_1 (im DUAL ist CAN_0 der gewaehlte Kanal). Nach "DUAL aus" duerfen noch Frames in
+// der Warteschlange liegen -> Kanal gegen CAN_1 pruefen, nicht gegen s_c2.
 void can_tracer_dual_seen(const can_trace_t *e)
 {
     static int64_t last_ts = 0;
-    mcp_ch_t *c2 = s_c2;
-    if (!c2 || e->ch != c2->idx || e->ts_us < last_ts) s_q2_bad++;
+    if (e->ch != 1 || e->ts_us < last_ts) s_q2_bad++;
     last_ts = e->ts_us;
     taskENTER_CRITICAL(&s_cnt_mux);
     s_q2_rx++;
@@ -1339,13 +1431,21 @@ int can_tracer_dual_channel(void)
 
 const char *can_tracer_channel_name(int ch) { return ch == 0 ? "CAN_0" : "CAN_1"; }
 
-// Verlust-Zaehler eines Kanals (Abschlusszeile der Datei), fortlaufend (Clear nullt sie nicht):
-// gewaehlter Kanal = s_tot_*, mitlesender Kanal = seine eigenen Zaehler
+// Verlust-Zaehler eines Kanals (Abschlusszeile der Datei, Drops-Anzeige), fortlaufend (Clear nullt sie nicht).
+// Stufe 7: je Chip, unabhaengig von der Rolle (waehrend REC ist die Betriebsart gesperrt).
 void can_tracer_loss_counts(int ch, uint32_t *hw_ovf, uint32_t *q_drops)
 {
+    const mcp_ch_t *c = &s_chs[ch & 1];
+    *hw_ovf = c->tot_ovf; *q_drops = c->tot_drops;
+}
+
+bool can_tracer_ch_ok(int ch) { return s_chs[ch & 1].ok; }
+
+// Aktiv-Modus einschaltbar: mindestens ein beteiligter Kanal hat [active] im Profil
+bool can_tracer_active_avail(void)
+{
     mcp_ch_t *c2 = s_c2;
-    if (c2 && ch == c2->idx) { *hw_ovf = c2->ovf_shadow; *q_drops = c2->q_drops_shadow; }
-    else                     { *hw_ovf = s_tot_hw_ovf;   *q_drops = s_tot_drops; }
+    return act_cfg(s_c) || (c2 && act_cfg(c2));
 }
 
 // ---------- Public (gleiche Signatur wie TWAI-Backend) ----------
@@ -1354,10 +1454,13 @@ void can_tracer_start(void)
     // 17.12.2026 Stufe 6: Empfangswarteschlangen im PSRAM statt im internen RAM (bis dahin je 256 x 80 B = 20 KB).
     // Im Zweikanal-Test blieben sonst nur ~1 KB DMA-faehiger interner RAM; waehrend einer WLAN-Abfrage
     // scheiterte dann ein SD-Schreibzugriff (EIO, beide Aufnahmen abgebrochen). Zugriff nur aus Tasks.
-    g_can_rx_q = xQueueCreateWithCaps(RX_QUEUE_LEN, sizeof(can_trace_t), MALLOC_CAP_SPIRAM);
-    s_dlog_q   = xQueueCreate(DLOG_N, sizeof(dlog_t));
-    s_rx_wake  = xSemaphoreCreateBinary();
-    configASSERT(g_can_rx_q && s_dlog_q && s_rx_wake);
+    // 17.12.2026 Stufe 7: zweite Warteschlange immer (DUAL im Betrieb waehlbar), ebenfalls PSRAM.
+    // Log-Queue (dlog) auch im PSRAM: 16 Zeilen, damit beim Start beider Chips nichts verloren geht.
+    g_can_rx_q  = xQueueCreateWithCaps(RX_QUEUE_LEN, sizeof(can_trace_t), MALLOC_CAP_SPIRAM);
+    g_can_rx_q2 = xQueueCreateWithCaps(RX_QUEUE_LEN, sizeof(can_trace_t), MALLOC_CAP_SPIRAM);
+    s_dlog_q    = xQueueCreateWithCaps(DLOG_N, sizeof(dlog_t), MALLOC_CAP_SPIRAM);
+    s_rx_wake   = xSemaphoreCreateBinary();
+    configASSERT(g_can_rx_q && g_can_rx_q2 && s_dlog_q && s_rx_wake);
 
     // Kanal-Strukturen: beide Kanaele bekommen ihren Zustand, aufgebaut wird nur der Startkanal
     for (int i = 0; i < CAN_CH_COUNT; i++) {
@@ -1374,29 +1477,16 @@ void can_tracer_start(void)
         c->last_drain_ok = true;
     }
 
-    // Startkanal/-profil aus TRACER.CFG (Standard CAN_0 / Profil 1); die Pins des anderen Kanals bleiben
-    // unberuehrt (Chip nach Power-on im Config-Mode)
+    // Startkanal aus TRACER.CFG (Standard CAN_0; 2 = DUAL, dann CAN_0 + CAN_1); die Pins eines nicht benutzten
+    // Kanals bleiben unberuehrt (Chip nach Power-on im Config-Mode)
     gpio_install_isr_service(0);
-    mcp_ch_t *c = &s_chs[can_cfg_general()->start_channel];
+    int sc = can_cfg_general()->start_channel;
+    mcp_ch_t *c = &s_chs[sc == CAN_CH_DUAL ? 0 : (sc & 1)];
     s_c = c;
     bus_attach(c);
     c->ok = mcp_init(c);
     if (!c->ok) ct_err_add(CT_ERR_CAN, c->idx, "CAN_%d: init failed at start (SPI/mode/readback)", c->idx);
-#if CT_DUAL_TEST
-    {   // Zweikanal-Test: der andere Chip liest im Listen Only mit (vor dem Start von rx_task eingerichtet)
-        mcp_ch_t *c2 = &s_chs[1 - c->idx];
-        g_can_rx_q2 = xQueueCreateWithCaps(RX_QUEUE_LEN, sizeof(can_trace_t), MALLOC_CAP_SPIRAM);   // eigene Warteschlange (PSRAM)
-        configASSERT(g_can_rx_q2);
-        c2->q = g_can_rx_q2;
-        c2->shadow = true;
-        bus_attach(c2);
-        c2->ok = mcp_init(c2);
-        s_c2 = c2;
-        // Abnehmer: can_ingest2 (can_trace_view.c, Kern 0, Prioritaet wie can_ingest) - Stufe 6
-        ESP_LOGW(TAG, "ZWEIKANAL-TEST: CAN_%d liest mit (Listen Only, eigene Warteschlange -> eigene Datei), %s",
-                 c2->idx, c2->ok ? "Init ok" : "INIT FEHLERHAFT -> wird nicht gelesen");
-    }
-#endif
+    if (sc == CAN_CH_DUAL) dual_on();          // vor dem Start von rx_task (Abnehmer: can_ingest2)
 
     // Hoechste Prioritaet: der Chip-FIFO fasst nur 28 Frames (~30 ms bei 920 Frames/s; RX per INT,
     // 2-ms-Poll nur als Rueckfallebene). esp_hosted-Tasks laufen mit Prio 23 ohne Kernbindung; beim C6-Start (SDIO-Init
@@ -1406,14 +1496,14 @@ void can_tracer_start(void)
     xTaskCreatePinnedToCore(diag_task, "mcp_diag", 4096, NULL, 3, NULL, 0);   // 4096: + MEM-Zeile
     xTaskCreatePinnedToCore(dlog_task, "mcp_log",  3072, NULL, 2, NULL, 0);   // Logzeilen aus mcp_rx (dlog)
 
-    ESP_LOGI(TAG, "MCP2518FD listen-only gestartet, CAN_%d, Profil %s (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d)",
-             c->idx, can_cfg_profile(c->profile)->name, c->pins->sclk, c->pins->mosi, c->pins->miso,
-             c->pins->cs, c->pins->irq);
+    ESP_LOGI(TAG, "MCP2518FD listen-only gestartet, CAN_%d%s, Profil %s (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d)",
+             c->idx, s_c2 ? " + CAN_1 (DUAL)" : "", can_cfg_profile(c->profile)->name, c->pins->sclk, c->pins->mosi,
+             c->pins->miso, c->pins->cs, c->pins->irq);
 }
 
 void can_tracer_set_channel(int ch)
 {
-    if (ch >= 0 && ch < CAN_CH_COUNT) s_req_ch = ch;        // rx_task setzt es um
+    if (ch >= 0 && ch <= CAN_CH_DUAL) s_req_ch = ch;        // rx_task setzt es um (Stufe 7: auch DUAL)
 }
 int  can_tracer_get_channel(void) { return s_c->idx; }
 bool can_tracer_channel_ok(void)  { return s_c->ok; }
@@ -1432,7 +1522,7 @@ bool can_tracer_get_active(void)
 #if CT_FLOOD_TEST
     if (s_ft_armed) return true;                     // Test laeuft: Knopf "an", Kanal/Profil gesperrt, auch in Aus-Phasen
 #endif
-    return s_c->active;
+    return any_active();                             // Stufe 7: irgendein beteiligter Kanal
 }
 void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail) { *ok = CH_SUM(nm_ok); *fail = CH_SUM(nm_fail); }
 

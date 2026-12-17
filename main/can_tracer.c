@@ -149,6 +149,8 @@ bool can_tracer_channel_ok(void)    { return true; }
 const char *can_tracer_channel_desc(void) { return "on-board (TWAI)"; }
 // 17.12.2026 Stufe 6: TWAI hat nur einen Kanal
 int  can_tracer_dual_channel(void) { return -1; }
+bool can_tracer_ch_ok(int ch) { (void)ch; return true; }
+bool can_tracer_active_avail(void) { return false; }
 const char *can_tracer_channel_name(int ch) { (void)ch; return "on-board (TWAI)"; }
 void can_tracer_loss_counts(int ch, uint32_t *hw_ovf, uint32_t *q_drops) { (void)ch; *hw_ovf = 0; *q_drops = s_tot_drops; }
 void can_tracer_dual_seen(const can_trace_t *e) { (void)e; }

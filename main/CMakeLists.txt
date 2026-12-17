@@ -43,9 +43,8 @@ idf_component_register(
 #   idf.py -B build_vt   build    -> Verlust-Test (Fehlereinspeisung, main/can_vt.h)
 #   idf.py -B build_evt  build    -> EVT-Dauertest (automatische Events, main/can_evt_test.h)
 #   idf.py -B build_flood build   -> Flut-Test (Aktiv-Modus zufaellig aus/an, main/can_flood_test.h)
-#   idf.py -B build_dual build    -> Zweikanal-Test: der andere Chip liest parallel mit (eigene Queue -> zaehlender
-#                                    Abnehmer, /api/ids dual)
-#   idf.py -B build_flood_dual build -> Flut-Test + Zweikanal-Test zusammen
+#   (build_dual / build_flood_dual entfallen 17.12.2026: DUAL ist seit Stufe 7 im Betrieb waehlbar, CAN-Knopf
+#    bzw. TRACER.CFG start_channel = 2; Flut-Test im DUAL = build_flood + DUAL)
 #   idf.py -B build_errt build    -> Fehlerspeicher-Test: 60 s nach Einschalten SW-Reset, 60 s spaeter Absturz
 #                                    (main/can_errlog.h, /api/ids fw.errt)
 #   idf.py -B build_swts build    -> Vergleich mit alten Software-Zeitstempeln
@@ -62,10 +61,9 @@ elseif(CT_BUILD_DIR_NAME STREQUAL "build_evt")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_EVT_TEST=1)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_flood")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_FLOOD_TEST=1)
-elseif(CT_BUILD_DIR_NAME STREQUAL "build_dual")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_DUAL_TEST=1)
-elseif(CT_BUILD_DIR_NAME STREQUAL "build_flood_dual")
-    target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_FLOOD_TEST=1 CT_DUAL_TEST=1)
+elseif(CT_BUILD_DIR_NAME STREQUAL "build_dual" OR CT_BUILD_DIR_NAME STREQUAL "build_flood_dual")
+    message(FATAL_ERROR "${CT_BUILD_DIR_NAME} gibt es nicht mehr: DUAL ist Normalbetrieb (CAN-Knopf bzw. "
+                        "start_channel = 2), Flut-Test im DUAL = build_flood")
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_errt")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CT_ERR_TEST=1)
 elseif(CT_BUILD_DIR_NAME STREQUAL "build_swts")
