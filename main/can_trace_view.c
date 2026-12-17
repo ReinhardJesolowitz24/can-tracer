@@ -32,7 +32,7 @@
 
 #define MAX_IDS  128       // so viele unterschiedliche CAN-IDs zeigen wir
 #define CHG_HOLD 10        // "Nachgluehen" geaenderter Bytes in Render-Ticks (10 = ~1 s)
-#define INGEST_SLICE_US 100000   // can_ingest gibt nach 100 ms Dauerarbeit 1 Tick ab (Leerlauf-Task Kern 1)
+#define INGEST_SLICE_US 100000   // can_ingest gibt nach 100 ms Dauerarbeit 1 Tick ab (Leerlauf-Task Kern 0)
 
 typedef struct {
     uint32_t id; bool ext; bool fd;
@@ -355,8 +355,8 @@ bool can_log_active_name(char *buf, size_t n)
 static void ingest_task(void *arg)
 {
     can_trace_t e;
-    // 15.12.2026 (Bus-Flut): Unter Dauerlast wird die Queue nie leer -> dieser Task (Prio 6, Kern 1) liefe
-    // ohne Pause, der Leerlauf-Task von Kern 1 kaeme nie dran (Task-Watchdog meldet nach 5 s). Darum nach
+    // 15.12.2026 (Bus-Flut): Unter Dauerlast wird die Queue nie leer -> dieser Task (Prio 6, seit 16.12. Kern 0)
+    // liefe ohne Pause, der Leerlauf-Task des Kerns kaeme nie dran (Task-Watchdog meldet nach 5 s). Darum nach
     // INGEST_SLICE_US ununterbrochener Arbeit 1 Tick abgeben; die Queue (256) puffert das (~5 Frames/ms).
     int64_t busy_t0 = 0;                          // 0 = Queue war zuletzt leer
     for (;;) {
@@ -1286,9 +1286,11 @@ void can_trace_view_create(void)
     // Event-Trace: Ringpuffer im PSRAM; scheitert -> EVT-Button bleibt gesperrt, Rest laeuft normal
     can_evt_init();
 
-    xTaskCreatePinnedToCore(ingest_task, "can_ingest", 4096, NULL, 6, NULL, 1);
+    // 16.12.2026 (Zweikanal Stufe 4): can_ingest auf Kern 0. Kern 1 gehoert mcp_rx (hoechste Prioritaet,
+    // liest beide Chips) - vorher teilten sich beide Kern 1, bei Fluten bekam can_ingest zu wenig Rechenzeit.
+    xTaskCreatePinnedToCore(ingest_task, "can_ingest", 4096, NULL, 6, NULL, 0);
     xTaskCreatePinnedToCore(logger_task, "can_log",    4096, NULL, 5, NULL, tskNO_AFFINITY);
 #if CT_SD_STRESS
-    xTaskCreatePinnedToCore(sdt_gen_task, "sdt_gen",   4096, NULL, 6, NULL, 1);   // wie can_ingest
+    xTaskCreatePinnedToCore(sdt_gen_task, "sdt_gen",   4096, NULL, 6, NULL, 1);   // Kern 1 wie der echte Empfang
 #endif
 }

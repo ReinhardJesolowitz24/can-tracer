@@ -212,8 +212,10 @@ static esp_err_t ids_get(httpd_req_t *req)
                    d.ts_resync, d.ts_fallback, d.ts_back, d.ts_torn);
         // 16.12.2026 Zweikanal-Test: mitlesender Chip (nur Testfirmware build_dual / build_flood_dual)
         if (d.dual)
-            out_printf(&o, ",\"dual\":{\"ch\":%u,\"ok\":%s,\"rx\":%" PRIu64 ",\"hw_ovf\":%" PRIu32 ",\"ts_err_us\":%" PRId32 "}",
-                       d.ch2, d.ok2 ? "true" : "false", d.rx2, d.ovf2, d.ts_err2_us);
+            out_printf(&o, ",\"dual\":{\"ch\":%u,\"ok\":%s,\"rx\":%" PRIu64 ",\"hw_ovf\":%" PRIu32 ",\"ts_err_us\":%" PRId32
+                           ",\"q_drops\":%" PRIu32 ",\"q_rx\":%" PRIu64 ",\"q_marked\":%" PRIu64 ",\"q_bad\":%" PRIu32 "}",
+                       d.ch2, d.ok2 ? "true" : "false", d.rx2, d.ovf2, d.ts_err2_us,
+                       d.q2_drops, d.q2_rx, d.q2_marked, d.q2_bad);
         can_log_stats_t ls; can_log_get_stats(&ls);
         out_printf(&o, ",\"log\":{\"lines\":%" PRIu64 ",\"drops\":%" PRIu32 ",\"wr_err\":%" PRIu32
                        ",\"max_wr_ms\":%" PRIu32 ",\"max_wr_at_s\":%" PRIu32

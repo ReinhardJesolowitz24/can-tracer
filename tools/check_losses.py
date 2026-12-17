@@ -16,7 +16,9 @@ Matching:
   Closing line: line count and loss totals must match the markers (REC files only).
   Active mode switch "# MODE: ..." (firmware from 15.12.2026): a gap directly before it is explained by the
   switch (the controller is re-initialised for a few ms; a single ECU without ACK repeats its frame or goes
-  silent until the tracer ACKs again). It is listed separately, not counted as a loss. The seconds around a
+  silent until the tracer ACKs again). It is listed separately, not counted as a loss. The same applies to a
+  gap of up to 250 ms within the first 5 lines after "active mode on" (the ECU delivers its pending frame,
+  then may stay quiet before it resumes its schedule). The seconds around a
   switch are left out of the frames-per-second count (the ECU timing shifts across the second boundary).
   While active mode is OFF there is no expected rate (without ACK the sender floods or goes silent): these
   seconds are left out of the frames-per-second count and out of the median rate.
@@ -33,6 +35,8 @@ import collections
 GAP = 0.020             # s
 FIFO_DEPTH = 28
 MODE_SETTLE_S = 0.050   # s after an active mode switch: sender may still be resuming its schedule
+RESUME_LINES = 5        # gap within this many lines after "active mode on": ECU resuming after a flood ...
+RESUME_MAX_S = 0.250    # ... explained up to this length (measured: ~120 ms)
 # English (from 14.12.2026) | German (before)
 RE_Q = re.compile(r'# (?:LOSS: (\d+) frames dropped directly before this line'
                   r'|VERLUST: (\d+) Frames direkt vor dieser Zeile)')
@@ -206,6 +210,13 @@ def check(path):
 
     mode_gaps = sorted(i for i in modes if i in gaps and i not in explained)
     explained.update(mode_gaps)
+    # After a flood ends (active mode on, the tracer ACKs again) a single ECU delivers its pending frame and
+    # may then stay quiet for a while before it resumes its schedule (flood tests 16./17.12.2026: about
+    # 120 ms, 2 of ~200 switches, chip FIFO and queue without loss). A gap within the first few lines after
+    # such a switch is explained by that, as long as it stays below RESUME_MAX_S.
+    resume_gaps = sorted(i for i in gaps if i not in explained and gaps[i] <= RESUME_MAX_S
+                         and any(modes.get(j) == 'on' for j in range(max(0, i - RESUME_LINES), i)))
+    explained.update(resume_gaps)
     unexplained = sorted(set(gaps) - explained)
     for i in unexplained:
         errors.append(f"UNDETECTED LOSS: gap {gaps[i] * 1000:.1f} ms at t={ts[i]:.3f} without marker")
@@ -230,7 +241,8 @@ def check(path):
             errors.append(f"second {s}: only {per_s[s]} frames (median {rate}) without marker")
 
     print(f"Gaps > {GAP * 1000:.0f} ms: {len(gaps)}, explained {len(gaps) - len(unexplained)}"
-          + (f" (of these at an active mode switch: {len(mode_gaps)})" if mode_gaps else ""))
+          + (f" (of these at an active mode switch: {len(mode_gaps)})" if mode_gaps else "")
+          + (f" (ECU resuming after active mode on: {len(resume_gaps)})" if resume_gaps else ""))
     if modes:
         print(f"Active mode switched: {len(modes)}x (# MODE: lines)")
     print(f"Markers: SD buffer {count['SD']} ({total['SD']} lines), queue {count['Q']} "

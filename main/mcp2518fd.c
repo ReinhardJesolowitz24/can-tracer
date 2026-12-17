@@ -152,11 +152,14 @@ typedef struct {
     SemaphoreHandle_t      spi_mtx;        // schuetzt spi + tx/rx dieses Kanals (eigener SPI-Host je Kanal)
     volatile uint32_t      isr_hits;       // Diagnose: kommt INT ueberhaupt an? (INT weckt rx_task ueber s_rx_wake)
     volatile bool          ok;             // Init-/SPI-Pruefung bestanden
-    // 16.12.2026 Zweikanal-Test: shadow = Chip liest nur mit (Frames komplett gelesen, gezaehlt, NICHT in die
-    // Queue, keine Markierungen, eigene Zaehler statt rx_count/g_can_hw_ovf -> Datei und Diagnose unveraendert)
+    // 16.12.2026 Zweikanal-Test: shadow = Chip liest mit. Eigene Zaehler statt rx_count/g_can_drops/
+    // g_can_hw_ovf -> Datei und Diagnose des gewaehlten Kanals unveraendert. Stufe 4: seine Frames gehen
+    // samt Verlust-Markierungen in die eigene Warteschlange (q = g_can_rx_q2).
     bool                   shadow;
     volatile uint64_t      rx_shadow;      // unter s_cnt_mux (64 Bit, siehe rx_count)
     volatile uint32_t      ovf_shadow;
+    volatile uint32_t      q_drops_shadow; // Stufe 4: verworfen, weil q voll war
+    QueueHandle_t          q;              // Stufe 4: Ziel-Warteschlange dieses Chips (nur rx_task liest das Feld)
     // Bus-Profile: Timing-Register @ SYSCLK 40 MHz kommen aus can_cfg (aus Bitrate/Abtastpunkt berechnet,
     // Felder = Wert-1: BRP|TSEG1|TSEG2|SJW). Beispiel 500k/75 % -> 80 tq, NBTCFG 0x003A1313.
     volatile can_profile_t profile;        // aktives Profil (Start: TRACER.CFG)
@@ -231,10 +234,14 @@ static volatile int       s_req_profile = -1;  // Wunsch (-1 = keiner), gilt fue
 static const char *TAG = "mcp2518fd";
 
 QueueHandle_t     g_can_rx_q   = NULL;
+QueueHandle_t     g_can_rx_q2  = NULL;   // 16.12.2026 Stufe 4: zweiter Kanal (nur Zweikanal-Test, sonst NULL)
 volatile uint32_t g_can_drops  = 0;   // Queue zum UI voll
 volatile uint32_t g_can_hw_ovf = 0;   // Chip-FIFO uebergelaufen (Ereignisse, >=1 Frame verloren)
 
 static portMUX_TYPE       s_cnt_mux  = portMUX_INITIALIZER_UNLOCKED;
+// 16.12.2026 Stufe 4: Abnehmer der zweiten Warteschlange (dual_sink_task, nur Zweikanal-Test)
+static uint64_t           s_q2_rx, s_q2_marked;      // unter s_cnt_mux (64 Bit)
+static volatile uint32_t  s_q2_bad;
 #define RX_SLICE_US 5000                              // max. am Stueck in der Lese-Schleife, danach Anforderungen pruefen und sofort weiter
 static bool rx_read_fifo(mcp_ch_t *c, int64_t budget_us);   // Lese-Schleife (unten bei rx_task)
 
@@ -307,8 +314,8 @@ static void rx_drain_before_switch(mcp_ch_t *c)
     c->last_drain_ok = rx_read_fifo(c, RX_SWITCH_DRAIN_US);
     c->last_drain_us = (uint32_t)(esp_timer_get_time() - t0);
     if (c->last_drain_ok) return;
-    if (c->shadow) { c->ovf_shadow++; return; }      // mitlesender Chip: nur zaehlen, keine Datei-Markierung
-    g_can_hw_ovf++;
+    if (c->shadow) c->ovf_shadow++;                  // mitlesender Chip: eigener Zaehler (Stufe 4: Markierung
+    else           g_can_hw_ovf++;                   // geht in seine Warteschlange)
     c->mark_hw = true;
     dlog(ESP_LOG_WARN, "Umschalten: Chip-FIFO nicht leer (Dauerflut) -> Rest verworfen, als FIFO-Verlust vermerkt");
 }
@@ -1074,6 +1081,18 @@ static void rx_task(void *arg)
 // schreiben (UINC = Bit 8; TXREQ/FRESET im selben Byte bleiben 0, wie vorher beim ganzen Register).
 static inline void rx_uinc(mcp_ch_t *c) { reg_write8(c, REG_C1FIFOCON1 + 1, 0x01); }
 static int  rx_avail(mcp_ch_t *c, uint32_t sta, uint16_t ua);
+// 16.12.2026 Stufe 4: Zaehler je Rolle - gewaehlter Kanal wie bisher (rx_count, g_can_drops), mitlesender Chip
+// eigene (rx_shadow, q_drops_shadow), damit Datei-Abschlusszeile und Diagnose des gewaehlten Kanals stimmen.
+static inline void rx_count_frame(mcp_ch_t *c)
+{
+    taskENTER_CRITICAL(&s_cnt_mux);
+    if (c->shadow) c->rx_shadow++; else c->rx_count++;
+    taskEXIT_CRITICAL(&s_cnt_mux);
+}
+static inline void rx_count_drop(mcp_ch_t *c)
+{
+    if (c->shadow) c->q_drops_shadow++; else g_can_drops++;
+}
 enum { RX_TOOK, RX_SKIPPED, RX_STALE };                  // Ergebnis von rx_take_one
 static int  rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch);
 
@@ -1088,8 +1107,9 @@ static bool rx_read_fifo(mcp_ch_t *c, int64_t budget_us)
         c->rx_sta_reads++;
         uint32_t sta = su[0] | (su[1] << 8) | (su[2] << 16) | ((uint32_t)su[3] << 24);
         if (sta & (1u << 3)) {                           // RXOVIF: Chip-FIFO war voll
-            if (c->shadow) c->ovf_shadow++;              // mitlesender Chip: nur zaehlen
-            else { g_can_hw_ovf++; c->mark_hw = true; }  // naechster gelesener Frame traegt die Markierung
+            if (c->shadow) c->ovf_shadow++;              // mitlesender Chip: eigener Zaehler
+            else           g_can_hw_ovf++;
+            c->mark_hw = true;                           // naechster gelesene Frame traegt die Markierung
             reg_write32(c, REG_C1FIFOSTA1, 0);           // RXOVIF loeschen (Rest read-only)
         }
         if (!(sta & 0x1)) { empty = true; break; }       // TFNRFNIF=0: FIFO leer
@@ -1152,14 +1172,13 @@ static int rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch)
     // Der Verlust bleibt exakt gezaehlt und wird am naechsten durchgekommenen Frame vermerkt.
     // 16.12.2026: Nur fuer das erste Objekt nach einer Statusabfrage (durch "nicht leer" belegt) - ein
     // weiteres Objekt des Stapels koennte ein Altobjekt sein und wird erst nach der Probe freigegeben.
-    if (!c->shadow && uxQueueSpacesAvailable(g_can_rx_q) == 0) {
+    // 16.12.2026 Stufe 4: jeder Chip in seine eigene Warteschlange (c->q), auch der mitlesende.
+    if (uxQueueSpacesAvailable(c->q) == 0) {
         if (later_in_batch) return RX_SKIPPED;           // ungelesen, NICHT freigegeben -> neue Statusabfrage
-        g_can_drops++;
+        rx_count_drop(c);
         if (c->lost_q < 0xFFFF) c->lost_q++;
-        c->rx_skipped++;
-        taskENTER_CRITICAL(&s_cnt_mux);
-        c->rx_count++;
-        taskEXIT_CRITICAL(&s_cnt_mux);
+        if (!c->shadow) c->rx_skipped++;                 // (Flut-Test-Zeile/Log: gewaehlter Kanal)
+        rx_count_frame(c);
         rx_uinc(c);
         return RX_SKIPPED;
     }
@@ -1211,21 +1230,15 @@ static int rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch)
     e.ts_us = esp_timer_get_time();                  // Software: Zeit beim Auslesen
 #endif
     memcpy(e.data, obj + RX_HDR, e.len);             // Daten hinter dem Header
-    if (c->shadow) {                                 // Zweikanal-Test: komplett gelesen, nur gezaehlt
-        taskENTER_CRITICAL(&s_cnt_mux);
-        c->rx_shadow++;
-        taskEXIT_CRITICAL(&s_cnt_mux);
-        rx_uinc(c);
-        return RX_TOOK;
-    }
+    e.ch = (uint8_t)c->idx;                          // 16.12.2026 Stufe 4: Herkunft (Datei/Anzeige je Kanal)
     // 10.12.2026: Verluste am naechsten DURCHGEKOMMENEN Frame markieren (-> "# VERLUST:" im Trace)
     e.lost_hw = c->mark_hw;
     e.lost_q  = c->lost_q;
     e.mode_ev    = c->mode_ev;                       // 15.12.2026: Umschaltung Aktiv-Modus ("# MODE:")
     e.mode_multi = c->mode_multi;
 
-    if (xQueueSend(g_can_rx_q, &e, 0) != pdTRUE) {
-        g_can_drops++;
+    if (xQueueSend(c->q, &e, 0) != pdTRUE) {
+        rx_count_drop(c);
         if (c->lost_q < 0xFFFF) c->lost_q++;         // Markierungen bleiben fuer den naechsten Frame
     } else {
         c->mark_hw = false;
@@ -1233,9 +1246,7 @@ static int rx_take_one(mcp_ch_t *c, uint16_t ua, bool later_in_batch)
         c->mode_ev = CT_MODE_EV_NONE;
         c->mode_multi = false;
     }
-    taskENTER_CRITICAL(&s_cnt_mux);
-    c->rx_count++;
-    taskEXIT_CRITICAL(&s_cnt_mux);
+    rx_count_frame(c);
     rx_uinc(c);
     return RX_TOOK;
 }
@@ -1268,14 +1279,15 @@ static void diag_task(void *arg)
         last_rx = rx; last_busy = busy; last_skip = skip; last_sta = sta;
         mcp_ch_t *c2 = s_c2;
         if (c2) {                                 // Zweikanal-Test: mitlesender Chip (rx_busy oben = beide)
-            static uint64_t last_rx2 = 0;
+            static uint64_t last_rx2 = 0, last_q2 = 0;
             taskENTER_CRITICAL(&s_cnt_mux);
-            uint64_t rx2 = c2->rx_shadow;
+            uint64_t rx2 = c2->rx_shadow, q2 = s_q2_rx, mk2 = s_q2_marked;
             taskEXIT_CRITICAL(&s_cnt_mux);
-            ESP_LOGI(TAG, "  CAN_%d%s mitlesend rx=%" PRIu64 " (+%" PRIu64 "/s) hw_ovf=%" PRIu32 " INT=%d",
+            ESP_LOGI(TAG, "  CAN_%d%s mitlesend rx=%" PRIu64 " (+%" PRIu64 "/s) hw_ovf=%" PRIu32 " INT=%d"
+                          " | q2 ab=%" PRIu64 " (+%" PRIu64 "/s) drops=%" PRIu32 " vermerkt=%" PRIu64 " bad=%" PRIu32,
                      c2->idx, c2->ok ? "" : "(INIT-FEHLER)", rx2, rx2 - last_rx2, c2->ovf_shadow,
-                     gpio_get_level(c2->pins->irq));
-            last_rx2 = rx2;
+                     gpio_get_level(c2->pins->irq), q2, q2 - last_q2, c2->q_drops_shadow, mk2, s_q2_bad);
+            last_rx2 = rx2; last_q2 = q2;
         }
 
         // 08.12.2026: Speicher-Telemetrie alle 10 s (Absturz esp_hosted bei erschoepftem internem
@@ -1302,6 +1314,27 @@ static void diag_task(void *arg)
     }
 }
 
+#if CT_DUAL_TEST
+// 16.12.2026 Zweikanal Stufe 4: Platzhalter fuer den spaeteren zweiten Schreibpfad. Leert g_can_rx_q2 auf
+// Kern 0 mit derselben Prioritaet wie can_ingest und prueft dabei: Kanal stimmt, Zeit laeuft nicht rueckwaerts,
+// Verlust-Vermerke addieren sich zu den Verlusten der Warteschlange (Zaehler s_q2_* oben).
+static void dual_sink_task(void *arg)
+{
+    can_trace_t e;
+    int64_t last_ts = 0;
+    for (;;) {
+        if (xQueueReceive(g_can_rx_q2, &e, portMAX_DELAY) != pdTRUE) continue;
+        mcp_ch_t *c2 = s_c2;
+        if (!c2 || e.ch != c2->idx || e.ts_us < last_ts) s_q2_bad++;
+        last_ts = e.ts_us;
+        taskENTER_CRITICAL(&s_cnt_mux);
+        s_q2_rx++;
+        s_q2_marked += e.lost_q;
+        taskEXIT_CRITICAL(&s_cnt_mux);
+    }
+}
+#endif
+
 // ---------- Public (gleiche Signatur wie TWAI-Backend) ----------
 void can_tracer_start(void)
 {
@@ -1321,6 +1354,7 @@ void can_tracer_start(void)
         c->spi_mtx = xSemaphoreCreateMutex();
         configASSERT(c->spi_mtx);
         c->profile = prof;
+        c->q       = g_can_rx_q;                   // Stufe 4: gewaehlter Kanal -> g_can_rx_q (Kanalwechsel egal)
         c->mode_ev = CT_MODE_EV_NONE;
         c->last_drain_ok = true;
     }
@@ -1335,11 +1369,16 @@ void can_tracer_start(void)
 #if CT_DUAL_TEST
     {   // Zweikanal-Test: der andere Chip liest im Listen Only mit (vor dem Start von rx_task eingerichtet)
         mcp_ch_t *c2 = &s_chs[1 - c->idx];
+        g_can_rx_q2 = xQueueCreate(RX_QUEUE_LEN, sizeof(can_trace_t));   // Stufe 4: eigene Warteschlange
+        configASSERT(g_can_rx_q2);
+        c2->q = g_can_rx_q2;
         c2->shadow = true;
         bus_attach(c2);
         c2->ok = mcp_init(c2);
         s_c2 = c2;
-        ESP_LOGW(TAG, "ZWEIKANAL-TEST: CAN_%d liest mit (Listen Only, nur gezaehlt), %s",
+        // Abnehmer auf Kern 0 wie can_ingest (Stufe 4), Prioritaet wie can_ingest
+        xTaskCreatePinnedToCore(dual_sink_task, "can_dual_sink", 3072, NULL, 6, NULL, 0);
+        ESP_LOGW(TAG, "ZWEIKANAL-TEST: CAN_%d liest mit (Listen Only, eigene Warteschlange -> Abnehmer), %s",
                  c2->idx, c2->ok ? "Init ok" : "INIT FEHLERHAFT -> wird nicht gelesen");
     }
 #endif
@@ -1419,6 +1458,11 @@ void can_tracer_get_diag(can_diag_t *d)
         d->rx2 = c2->rx_shadow;
         taskEXIT_CRITICAL(&s_cnt_mux);
         d->ovf2 = c2->ovf_shadow;
+        d->q2_drops = c2->q_drops_shadow;
+        taskENTER_CRITICAL(&s_cnt_mux);
+        d->q2_rx = s_q2_rx; d->q2_marked = s_q2_marked;
+        taskEXIT_CRITICAL(&s_cnt_mux);
+        d->q2_bad = s_q2_bad;
 #if CT_HW_TS
         d->ts_err2_us = c2->ts_err_us;
 #else

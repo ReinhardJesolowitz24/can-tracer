@@ -20,6 +20,8 @@ typedef struct {
     // CT_MODE_EV_ON/OFF = Zustand AB diesem Frame; mode_multi = mehrfach umgeschaltet seit dem vorigen Frame.
     uint8_t  mode_ev : 2;
     bool     mode_multi : 1;
+    // 16.12.2026 (Zweikanal Stufe 4): Kanal, von dem der Frame stammt (0 = CAN_0, 1 = CAN_1; TWAI: 0)
+    uint8_t  ch : 1;
     uint8_t  len;        // 0..64 (entpackte DLC)
     uint16_t lost_q;     // so viele Frames fehlen DIREKT VOR diesem (Queue voll), saettigt bei 65535
     uint8_t  data[64];
@@ -31,8 +33,11 @@ _Static_assert(sizeof(can_trace_t) == 80, "can_trace_t-Groesse (Queue/Ringpuffer
 #define CT_MODE_EV_OFF  2   // ab diesem Frame Listen Only (ueber Config-Mode, kurz kein Empfang)
 #define CT_MODE_EV_OFF_DIRECT 3   // ab diesem Frame Listen Only, direkt umgeschaltet (Empfang lief weiter)
 
-extern QueueHandle_t     g_can_rx_q;    // Ring-Buffer Richtung UI
-extern volatile uint32_t g_can_drops;   // verworfene Frames (Queue voll)
+extern QueueHandle_t     g_can_rx_q;    // Ring-Buffer Richtung UI (gewaehlter Kanal)
+// 16.12.2026 (Zweikanal Stufe 4): eigene Warteschlange fuer den zweiten Kanal - eine Flut auf einem Bus
+// verdraengt keine Frames des anderen. Heute nur in der Zweikanal-Testfirmware (sonst NULL).
+extern QueueHandle_t     g_can_rx_q2;
+extern volatile uint32_t g_can_drops;   // verworfene Frames (Queue voll, gewaehlter Kanal)
 extern volatile uint32_t g_can_hw_ovf;  // Controller-FIFO-Ueberlaeufe (Ereignisse; 0 beim TWAI-Backend)
 
 void can_tracer_start(void);
@@ -69,8 +74,9 @@ bool can_tracer_get_active(void);                        // tatsaechlich aktiv (
 void can_tracer_get_nm_tx_stats(uint32_t *ok, uint32_t *fail);
 
 // --- 16.12.2026 Zweikanal-Test (nur Build-Ordner build_dual / build_flood_dual, main/CMakeLists.txt):
-//     der andere Chip empfaengt parallel im Listen Only mit. Seine Frames werden komplett gelesen (volle
-//     Last), aber nur gezaehlt - nicht in Datei/Anzeige. Kanalwechsel ist dabei gesperrt.
+//     der andere Chip empfaengt parallel im Listen Only mit. Seine Frames laufen (Stufe 4) ueber die eigene
+//     Warteschlange g_can_rx_q2 zu einem zaehlenden Abnehmer (noch nicht in Datei/Anzeige).
+//     Kanalwechsel ist dabei gesperrt.
 #ifndef CT_DUAL_TEST
 #define CT_DUAL_TEST 0
 #endif
@@ -101,9 +107,14 @@ typedef struct {
     bool     dual;
     uint8_t  ch2;          // Kanalnummer des mitlesenden Chips
     bool     ok2;          // dessen SPI-/Init-Pruefung
-    uint64_t rx2;          // dort empfangene Frames (nur gezaehlt)
+    uint64_t rx2;          // dort empfangene Frames (gelesen oder wegen voller Warteschlange verworfen)
     uint32_t ovf2;         // dessen Chip-FIFO-Ueberlaeufe
     int32_t  ts_err2_us;   // dessen Zeitbasis-Abweichung
+    // Stufe 4: Warteschlange g_can_rx_q2 und Abnehmer (Bilanz: rx2 = q2_rx + q2_drops + noch in der Queue)
+    uint32_t q2_drops;     // verworfen, weil g_can_rx_q2 voll war
+    uint64_t q2_rx;        // vom Abnehmer entnommen
+    uint64_t q2_marked;    // Summe der Verlust-Vermerke (lost_q) in den entnommenen Frames (= q2_drops)
+    uint32_t q2_bad;       // entnommene Frames mit falschem Kanal oder Zeit rueckwaerts (soll 0 sein)
 } can_diag_t;
 void can_tracer_get_diag(can_diag_t *d);
 const char *can_tracer_ts_desc(void);   // Art der Zeitstempel (fuer Dateikoepfe)

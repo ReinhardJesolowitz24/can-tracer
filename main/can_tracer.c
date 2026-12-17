@@ -23,6 +23,7 @@
 static const char *TAG = "can_tracer";
 
 QueueHandle_t     g_can_rx_q  = NULL;
+QueueHandle_t     g_can_rx_q2 = NULL;      // 16.12.2026: zweiter Kanal - TWAI hat nur einen
 volatile uint32_t g_can_drops = 0;
 volatile uint32_t g_can_hw_ovf = 0;      // beim TWAI-Backend nicht genutzt
 static twai_node_handle_t s_node = NULL;
@@ -49,6 +50,7 @@ static IRAM_ATTR bool on_rx_done(twai_node_handle_t node,
         e.lost_q  = 0;
         e.mode_ev = CT_MODE_EV_NONE;
         e.mode_multi = false;
+        e.ch = 0;               // 16.12.2026: TWAI = genau ein Kanal
 
         BaseType_t hp = pdFALSE;
         if (xQueueSendFromISR(g_can_rx_q, &e, &hp) != pdTRUE) {
