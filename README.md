@@ -399,7 +399,9 @@ bus cannot push out frames of the other), its own 8 MB SD buffer and its own fil
   a channel whose profile has no `[event]` section takes no part.
 - **Active mode** switches every channel whose profile has an `[active]` section; each sends its own
   keep-alive message. If both channels are connected to the **same** bus, enable `[active]` in only one
-  profile: otherwise two nodes send the same keep-alive message.
+  profile: otherwise two nodes send the same keep-alive message. If both profiles use the same keep-alive
+  ID and cycle, the second channel sends half a cycle later, so that the two never start in the same bit
+  (identical frames would merge into one, different data would cause bit errors).
 - **Display:** the table shows one channel. The profile field becomes a button (eye symbol, blue = CAN 0,
   purple = CAN 1): tap it to show the other channel. The status line starts with the channel shown; its
   IDs, rate and drops belong to that channel, REC shows the lines of both files (`REC x + y lines`).
@@ -523,7 +525,9 @@ loss. With both channels recorded (dual-channel test firmware, only CAN_0 in act
 queues of 256 frames, a 30-minute run with ~200 floods up to ~6850 frames/s lost 27 frames on CAN_0 in a
 single flood (marked) and none on CAN_1; with 1600 frames per queue a 38-minute run with 254 floods up to
 ~6800 frames/s and 509 switches lost nothing on either channel (both files written, all event files of
-both channels contained in the recording of their channel). Every switch appears as a `# MODE:` line; pauses directly before such a line are the ECU
+both channels contained in the recording of their channel). With both channels in active mode on the same
+bus (normal DUAL mode, keep-alive messages half a cycle apart) a 1.9-hour run with 734 floods up to
+~6850 frames/s lost nothing on either channel (9.9 million lines per file). Every switch appears as a `# MODE:` line; pauses directly before such a line are the ECU
 going silent without acknowledgement, and a pause of up to 250 ms within the first lines after "active
 mode on" is the ECU resuming its schedule after the flood (measured ~120 ms). `check_losses.py` does not
 count either as a loss. The test firmware adds a measurement

@@ -604,6 +604,21 @@ static void mcp_switch_active(mcp_ch_t *c, bool on)
 #endif
         c->active     = true;
         c->next_nm_us = esp_timer_get_time();                // erste Keep-Alive-Botschaft sofort
+        // 17.12.2026: sendet der andere Chip schon dieselbe Keep-Alive (gleiche ID + Zyklus), haengen beide
+        // vermutlich am selben Bus -> um einen halben Zyklus versetzen. Sonst starten beide im selben Bit: bei
+        // gleichen Daten verschmelzen sie zu einem Frame (Zaehlung schwankt), bei anderen Daten -> Bitfehler.
+        // Getrennte Busse mit eigener ID/Zyklus: unveraendert.
+        const mcp_ch_t *o = &s_chs[1 - c->idx];
+        const can_cfg_profile_t *po = can_cfg_profile(o->profile);
+        if (o->active && po->act_id == pc->act_id && po->act_ext == pc->act_ext && po->act_cycle_ms == pc->act_cycle_ms) {
+            int64_t cyc = (int64_t)pc->act_cycle_ms * 1000LL, now = c->next_nm_us;
+            int64_t t = o->next_nm_us + cyc / 2;
+            while (t - cyc >= now) t -= cyc;
+            while (t < now) t += cyc;
+            c->next_nm_us = t;
+            dlog(ESP_LOG_INFO, "CAN_%d: gleiche Keep-Alive wie CAN_%d -> um %" PRIu32 " ms versetzt",
+                 c->idx, o->idx, pc->act_cycle_ms / 2);
+        }
         mode_event(c, true);
         dlog(ESP_LOG_WARN, "AKTIV: Normal-Mode (ACK) + Keep-Alive alle %" PRIu32 " ms", pc->act_cycle_ms);
         return;
@@ -1132,8 +1147,11 @@ static void rx_task(void *arg)
         for (int k = 0; k < 2; k++) {
             mcp_ch_t *x = k ? c2 : c;
             if (!x || !x->active || esp_timer_get_time() < x->next_nm_us) continue;
-            x->next_nm_us += (int64_t)can_cfg_profile(x->profile)->act_cycle_ms * 1000LL;
-            if (x->next_nm_us < esp_timer_get_time()) x->next_nm_us = esp_timer_get_time();  // kein Nachholen
+            int64_t cyc = (int64_t)can_cfg_profile(x->profile)->act_cycle_ms * 1000LL;
+            x->next_nm_us += cyc;
+            // kein Nachholen; 17.12.2026: im Raster bleiben (statt "ab jetzt"), damit der Versatz zum anderen
+            // Kanal (mcp_switch_active) auch nach einer Verzoegerung erhalten bleibt
+            while (x->next_nm_us < esp_timer_get_time()) x->next_nm_us += cyc;
             mcp_nm_tick(x);
         }
 
