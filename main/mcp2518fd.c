@@ -544,8 +544,9 @@ static bool mcp_apply_timing(mcp_ch_t *c, can_profile_t p)
     if (pc->iso_fd) con |= (1u << 5); else con &= ~(1u << 5);
     reg_write32(c, REG_C1CON, con);
     uint32_t rb = reg_read32(c, REG_C1NBTCFG), rbd = reg_read32(c, REG_C1DBTCFG);
-    ESP_LOGI(TAG, "Profil %s: NBTCFG readback=0x%08" PRIx32 " (soll 0x%08" PRIx32 "), DBTCFG 0x%08" PRIx32,
-             pc->name, rb, pc->nbtcfg, rbd);
+    // dlog statt direkter Ausgabe: verkuerzt beim Kanalwechsel die Zeit ohne Empfang (Config-Mode)
+    dlog(ESP_LOG_INFO, "Profil %s: NBTCFG readback=0x%08" PRIx32 " (soll 0x%08" PRIx32 "), DBTCFG 0x%08" PRIx32,
+         pc->name, rb, pc->nbtcfg, rbd);
     return rb == pc->nbtcfg && rbd == pc->dbtcfg;
 }
 
@@ -719,16 +720,20 @@ static bool mcp_init(mcp_ch_t *c)
     con |=  (1u << 16);   // RTXAT = 1 -> TXAT der TXQ gilt (3 Versuche)
     reg_write32(c, REG_C1CON, con);
 
+    // 17.12.2026: Ab hier empfaengt der Chip (Listen Only) -> KEINE direkte Logausgabe mehr bis zur Rueckkehr in
+    // rx_task: drei Zeilen auf der Konsolen-UART (115200 Baud) dauerten ~30 ms, bei 917 Frames/s lief der
+    // FIFO (26) beim Kanalwechsel ueber (Fehlerspeicher: 2x "chip FIFO overflow" direkt beim Wechsel).
+    // Gleiche Loesung wie im Aktiv-Umschaltpfad (15.12.): ueber die Log-Queue (dlog, Task mcp_log).
     bool ok_lom = mcp_set_mode(c, MODE_LISTEN_ONLY);
-    ESP_LOGI(TAG, "OPMOD=%" PRIu32 " (3=ListenOnly erwartet)", (reg_read32(c, REG_C1CON) >> 21) & 7);
+    dlog(ESP_LOG_INFO, "CAN_%d: OPMOD=%" PRIu32 " (3=ListenOnly erwartet)", c->idx, (reg_read32(c, REG_C1CON) >> 21) & 7);
 
     // 16.12.2026: Vor dem ersten UINC zeigt FIFOUA1 auf das erste FIFO1-Objekt (ankommende Frames aendern es
     // nicht) -> RAM-Lage pruefen. Abweichung: kein Fehler, nur weiter 1 Frame je Statusabfrage.
     uint32_t ua0 = reg_read32(c, REG_C1FIFOUA1);
     c->batch_ok = CT_HW_TS && ua0 == FIFO1_BASE;         // Stapel nur mit Chip-Zeitstempel (Altobjekt-Probe)
     if (!c->batch_ok)
-        ESP_LOGW(TAG, "CAN_%d: FIFOUA1 nach Init 0x%03" PRIx32 " statt 0x%03x -> Lesen ohne Stapel", c->idx, ua0,
-                 (unsigned)FIFO1_BASE);
+        dlog(ESP_LOG_WARN, "CAN_%d: FIFOUA1 nach Init 0x%03" PRIx32 " statt 0x%03x -> Lesen ohne Stapel", c->idx, ua0,
+             (unsigned)FIFO1_BASE);
 
     // Interrupts ERST JETZT freigeben: RXIE (Bit 17) + RXOVIE (Bit 27).
     // Frueher stand hier (1<<19) = MODIE: der eigene Moduswechsel setzte MODIF, das nie
@@ -740,8 +745,9 @@ static bool mcp_init(mcp_ch_t *c)
 #endif
 
     bool ok = ok_rs && ok_osc && ok_ram && ok_tim && ok_lom && ok_ts;
-    if (ok) ESP_LOGI(TAG, "CAN_%d: SPI-Pruefung OK (C1CON nach Reset 0x%08" PRIx32 ", OSC, RAM, Timing, Listen Only, "
-                     "Zeitstempel %s)", c->idx, con0, CT_HW_TS ? "HW" : "SW");
+    if (ok) dlog(ESP_LOG_INFO, "CAN_%d: SPI-Pruefung OK (C1CON nach Reset 0x%08" PRIx32 ", OSC, RAM, Timing, "
+                 "Listen Only, TS %s)", c->idx, con0, CT_HW_TS ? "HW" : "SW");
+    // Fehlerfall direkt ausgeben (lang; der Kanal empfaengt dann ohnehin nicht verlaesslich)
     else    ESP_LOGE(TAG, "CAN_%d: SPI-Pruefung FEHLER: Reset-Mode %s (C1CON 0x%08" PRIx32 "), OSC %s, RAM %s, "
                      "Timing %s, Listen Only %s, TSCON %s -> Verdrahtung/VIO-Jumper pruefen", c->idx,
                      ok_rs ? "ok" : "FEHLER", con0, ok_osc ? "ok" : "FEHLER", ok_ram ? "ok" : "FEHLER",
@@ -811,9 +817,9 @@ static void mcp_switch_channel(int ch)
     xSemaphoreTake(s_rx_wake, 0);                      // evtl. veraltete INT-Meldung verwerfen
     n->ok = mcp_init(n);
     if (!n->ok) ct_err_add(CT_ERR_CAN, ch, "CAN_%d: init failed after channel switch (SPI/mode/readback)", ch);
-    ESP_LOGW(TAG, "Kanal aktiv: CAN_%d (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d), Profil %s, %s",
-             ch, n->pins->sclk, n->pins->mosi, n->pins->miso, n->pins->cs, n->pins->irq,
-             can_cfg_profile(n->profile)->name, n->ok ? "Listen Only" : "INIT FEHLERHAFT");
+    dlog(ESP_LOG_WARN, "Kanal aktiv: CAN_%d (SCLK=%d MOSI=%d MISO=%d CS=%d INT=%d), Profil %s, %s",   // dlog: s. mcp_init
+         ch, n->pins->sclk, n->pins->mosi, n->pins->miso, n->pins->cs, n->pins->irq,
+         can_cfg_profile(n->profile)->name, n->ok ? "Listen Only" : "INIT FEHLERHAFT");
 }
 
 // ---------- INT-Handler + RX-Task ----------
