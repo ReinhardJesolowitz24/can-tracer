@@ -62,6 +62,7 @@ Freeze, Clear, REC, Phys/Hex, profile, channel, active mode, Wi-Fi, event trace.
 | USB-C power supply 5 V, **at least 800 mA** | power **and** flashing via the connector labelled **"USB"** (not "USB TO UART"); the tracer draws up to about 0.7 A, see [Power supply](#power-supply) | |
 
 Tip: if possible, format the card with the official SD Memory Card Formatter of the SD Association (https://www.sdcard.org/downloads/formatter/) before first use.
+An expensive card is not needed: inexpensive brand cards of the class UHS-I U1 / Class 10 (tested with SanDisk Ultra and Intenso Premium, 32 GB) recorded both channels without loss (Classic CAN).
 
 The HAT is **not** plugged onto a Raspberry Pi header; its 40-pin header stays unused.
 All connections go through the **yellow 12-pin header** on the edge of the HAT.
