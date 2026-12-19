@@ -348,6 +348,10 @@ network management of that ECU.
   recording; with two channels (DUAL, see below) both files have the same number. Event
   files are numbered per channel. Existing files are never overwritten.
 - While an event file is being written it is called `En_nnnn.TMP`; it is renamed to `.CSV` when complete.
+- **Card full or write error:** REC stops on all channels, and a red notice with the reason and the time is shown
+  over the table (tap it to hide it; a short notice stays in the status line until REC is started again or the
+  logs are deleted). The reason is also in the [error memory](#error-memory). The files then have no closing
+  line, and the last line may be cut off.
 - Firmware up to v0.1.3 wrote `CAN_nnnn.CSV` and `EVT_nnnn.CSV`. These files are still listed, can be
   downloaded and are removed by "Delete all logs".
 

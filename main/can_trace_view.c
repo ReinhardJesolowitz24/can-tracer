@@ -236,6 +236,13 @@ static volatile bool     s_sd_req_scan = false;   // Belegung/Dateien neu lesen 
 static volatile bool     s_sd_req_del  = false;   // alle Logdateien loeschen
 static char              s_sd_msg[64]  = "";      // kurze Rueckmeldung fuer die Statuszeile
 static volatile int64_t  s_sd_msg_until = 0;
+// 19.12.2026: Aufnahme nicht vom Benutzer beendet (Karte voll, Schreibfehler) -> roter Hinweis + Statuszeile,
+// bis REC neu startet oder die Logs geloescht sind (vorher nur Fehlerspeicher). logger_task schreibt, UI liest;
+// erst Grund + Zeit, dann die Nummer (neue Nummer = neuer Hinweis, auch wenn der alte ausgeblendet wurde).
+typedef enum { REC_ERR_NONE = 0, REC_ERR_FULL, REC_ERR_WRITE, REC_ERR_START } rec_err_t;
+static volatile int      s_rec_err     = REC_ERR_NONE;
+static int64_t           s_rec_err_us  = 0;       // esp_timer-Zeit des Abbruchs
+static uint32_t          s_rec_err_seq = 0;
 static int               s_dl_count    = 0;       // laufende WLAN-Downloads (unter s_sd_mtx)
 static bool              s_sd_deleting = false;   // Loeschen laeuft (unter s_sd_mtx)
 
@@ -308,6 +315,16 @@ static void sd_msg(const char *m)
     s_sd_msg_until = esp_timer_get_time() + 8000000;   // 8 s in der Statuszeile
 }
 
+// Grund des Abbruchs fuer die Anzeige merken (logger_task). Der erste Grund einer Aufnahme bleibt stehen
+// (im DUAL scheitert nach CAN_0 meist auch CAN_1).
+static void rec_err_set(rec_err_t r)
+{
+    if (s_rec_err != REC_ERR_NONE) return;
+    s_rec_err_us = esp_timer_get_time();
+    s_rec_err    = r;
+    __atomic_add_fetch(&s_rec_err_seq, 1, __ATOMIC_RELEASE);
+}
+
 // Belegung + Dateizahl lesen (logger_task). Mit FSInfo schnell; nur eingebundene Karte.
 static void sd_scan(void)
 {
@@ -373,6 +390,7 @@ static void sd_delete_all(void)
     if (failed) snprintf(m, sizeof(m), "SD: %d files deleted, %d ERRORS", deleted, failed);
     else        snprintf(m, sizeof(m), "SD: %d log files deleted", deleted);
     sd_msg(m);
+    if (deleted > 0 && failed == 0) s_rec_err = REC_ERR_NONE;   // wieder Platz -> Hinweis weg
     ESP_LOGW("canlog", "%s", m);
 }
 
@@ -775,6 +793,7 @@ static void slot_abort(log_slot_t *ls, const char *step, int err_no)
              err_no == -1 ? "0 bytes written" : strerror(err_no), ls->path);
     ct_err_add(CT_ERR_SD, err_no, "REC %s aborted: %s failed (%s)", slot_fname(ls), step,
                err_no == -1 ? "0 bytes" : strerror(err_no));
+    rec_err_set(err_no == ENOSPC ? REC_ERR_FULL : REC_ERR_WRITE);
     ls->on = false;
     s_want_log = false;
     if (ls->lw.fd >= 0) { close(ls->lw.fd); ls->lw.fd = -1; }
@@ -784,6 +803,7 @@ static void slot_abort(log_slot_t *ls, const char *step, int err_no)
 // REC-Start: Dateien aller beteiligten Slots mit derselben Nummer anlegen. false = nichts aufgenommen.
 static bool rec_start(void)
 {
+    s_rec_err = REC_ERR_NONE;                 // Hinweis der letzten Aufnahme weg
     can_log_sd_mount();                       // einmalig, gesperrt (auch vom WLAN-Download genutzt)
     s_ls[0].ch = can_tracer_get_channel();
     s_ls[1].ch = s_ls[1].sb ? can_tracer_dual_channel() : -1;
@@ -802,6 +822,7 @@ static bool rec_start(void)
                 if (ok) log_trailer(o, "End: REC start failed for the other channel");
                 log_close(o);
             }
+            rec_err_set(REC_ERR_START);
             return false;
         }
     }
@@ -850,6 +871,7 @@ static void rec_stop(void)
             int en = ls->lw.last_err ? ls->lw.last_err : errno;
             ct_err_add(CT_ERR_SD, en, "REC %s stop: write/close failed (%s)", slot_fname(ls),
                        en == -1 ? "0 bytes" : strerror(en));
+            rec_err_set(en == ENOSPC ? REC_ERR_FULL : REC_ERR_WRITE);
         }
         ls->lw.fill = 0;
         ESP_LOGI("canlog", "Logging %s beendet (%" PRIu64 " Zeilen)%s", slot_fname(ls), (uint64_t)ls->lines,
@@ -1101,6 +1123,72 @@ static void sd_box_update(const can_evt_status_t *ev)
     else         lv_obj_add_state(s_sd_box_del, LV_STATE_DISABLED);
 }
 
+// Grosser roter Hinweis ueber der Tabelle (Knoepfe bleiben frei); cb = Antippen (ausblenden).
+// Montserrat ohne Umlaute, Texte englisch.
+static lv_obj_t *make_banner(const char *title, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *b = lv_obj_create(lv_screen_active());
+    lv_obj_set_size(b, 820, LV_SIZE_CONTENT);
+    lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 120);
+    lv_obj_set_style_bg_color(b, lv_color_hex(0x8B1A1A), 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(b, lv_color_white(), 0);
+    lv_obj_set_style_border_width(b, 3, 0);
+    lv_obj_set_style_radius(b, 12, 0);
+    lv_obj_set_style_pad_all(b, 20, 0);
+    lv_obj_set_style_pad_row(b, 14, 0);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *t = lv_label_create(b);
+    lv_obj_set_style_text_font(t, &lv_font_montserrat_26, 0);
+    lv_obj_set_style_text_color(t, lv_color_white(), 0);
+    lv_label_set_text(t, title);
+
+    lv_obj_t *s = lv_label_create(b);
+    lv_obj_set_width(s, lv_pct(100));
+    lv_obj_set_style_text_font(s, &lv_font_montserrat_20, 0);
+    lv_obj_set_style_text_color(s, lv_color_white(), 0);
+    lv_obj_set_style_text_align(s, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_text(s, text);
+
+    lv_obj_t *h = lv_label_create(b);
+    lv_obj_set_style_text_font(h, &lv_font_montserrat_16, 0);
+    lv_obj_set_style_text_color(h, lv_color_hex(0xFFD0D0), 0);
+    lv_label_set_text(h, "(tap to hide)");
+    return b;
+}
+
+// 19.12.2026: Hinweis "SD CARD FULL" usw. nach abgebrochener Aufnahme (refresh_cb, 10 Hz)
+static lv_obj_t *s_rec_banner;
+
+static void rec_banner_cb(lv_event_t *e)
+{
+    if (!s_rec_banner) return;
+    lv_obj_delete_async(s_rec_banner);     // asynchron: wird aus dem Event des Kastens selbst gerufen
+    s_rec_banner = NULL;
+}
+
+static void rec_banner_update(void)
+{
+    static uint32_t shown = 0;
+    uint32_t seq = __atomic_load_n(&s_rec_err_seq, __ATOMIC_ACQUIRE);
+    int      r   = s_rec_err;
+    if (s_rec_banner && (r == REC_ERR_NONE || seq != shown)) { lv_obj_delete(s_rec_banner); s_rec_banner = NULL; }
+    if (r == REC_ERR_NONE || seq == shown) return;
+    shown = seq;
+    char uhr[40], t[200];
+    bool zeit = can_time_format(s_rec_err_us, uhr, sizeof(uhr)) != NULL;   // ohne Uhrzeit weglassen
+    snprintf(t, sizeof(t), "%s%s%s.\n%s", r == REC_ERR_START ? "REC not started" : "REC stopped",
+             zeit ? " at " : "", zeit ? uhr : "",
+             r == REC_ERR_WRITE ? "Writing to the SD card failed. Check the card, then restart the device."
+                                : "Delete logs (hold the Log button) or insert another card and restart.");
+    s_rec_banner = make_banner(r == REC_ERR_FULL  ? "SD CARD FULL" :
+                               r == REC_ERR_WRITE ? "SD CARD ERROR" : "SD CARD: CANNOT CREATE FILE", t, rec_banner_cb);
+}
+
 // ---- Render: lv_timer im LVGL-Kontext, gedrosselt (10 Hz, entkoppelt vom Bus) ----
 static void refresh_cb(lv_timer_t *t)
 {
@@ -1289,6 +1377,10 @@ static void refresh_cb(lv_timer_t *t)
             snprintf(val + l, sizeof(val) - l, "   %s", s_sd_msg);
         else if (!g->sd_ok)                             // 12.12.2026: dauerhaft, nicht nur 90 s
             snprintf(val + l, sizeof(val) - l, "   NO SD CARD: defaults - insert card and restart");
+        else if (s_rec_err != REC_ERR_NONE)             // 19.12.2026: bleibt auch nach Ausblenden des Hinweises
+            snprintf(val + l, sizeof(val) - l, "   %s", s_rec_err == REC_ERR_FULL  ? "SD FULL: REC stopped" :
+                                                        s_rec_err == REC_ERR_WRITE ? "SD ERROR: REC stopped" :
+                                                                                     "SD: REC not started");
         else if (g->n_msgs && now < 90000000)         // 11.12.2026: Konfig-Hinweise die ersten 90 s
             snprintf(val + l, sizeof(val) - l, "   CFG: %s%s", g->msgs[(now / 4000000) % (g->n_msgs < CFG_MSG_MAX ? g->n_msgs : CFG_MSG_MAX)],
                      g->n_msgs > 1 ? " (+)" : "");
@@ -1297,6 +1389,7 @@ static void refresh_cb(lv_timer_t *t)
     }
     set_label(s_stats, val);
     sd_box_update(&ev);
+    rec_banner_update();
 
     set_label(s_logbtn_lbl, CT_SD_STRESS ? (s_logging ? "TEST" : "SDT") :
                             CT_VERLUST_TEST ? (s_logging ? "VT-REC" : "VT-Log") :
@@ -1497,38 +1590,8 @@ void can_trace_view_create(void)
     // 12.12.2026: ohne SD-Karte grosser Hinweis ueber der Tabelle. Antippen blendet ihn aus (Live-Ansicht
     // frei); der Hinweis in der Statuszeile bleibt. Montserrat ohne Umlaute -> "ae" usw.
     if (!can_cfg_general()->sd_ok) {
-        lv_obj_t *b = lv_obj_create(scr);
-        lv_obj_set_size(b, 820, LV_SIZE_CONTENT);
-        lv_obj_align(b, LV_ALIGN_TOP_MID, 0, 120);
-        lv_obj_set_style_bg_color(b, lv_color_hex(0x8B1A1A), 0);
-        lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
-        lv_obj_set_style_border_color(b, lv_color_white(), 0);
-        lv_obj_set_style_border_width(b, 3, 0);
-        lv_obj_set_style_radius(b, 12, 0);
-        lv_obj_set_style_pad_all(b, 20, 0);
-        lv_obj_set_style_pad_row(b, 14, 0);
-        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
-        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_add_event_cb(b, banner_cb, LV_EVENT_CLICKED, NULL);
-
-        lv_obj_t *t = lv_label_create(b);
-        lv_obj_set_style_text_font(t, &lv_font_montserrat_26, 0);
-        lv_obj_set_style_text_color(t, lv_color_white(), 0);
-        lv_label_set_text(t, "NO SD CARD");
-
-        lv_obj_t *s = lv_label_create(b);
-        lv_obj_set_width(s, lv_pct(100));
-        lv_obj_set_style_text_font(s, &lv_font_montserrat_20, 0);
-        lv_obj_set_style_text_color(s, lv_color_white(), 0);
-        lv_obj_set_style_text_align(s, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_text(s, "Default settings: no recording, no EVT, no Wi-Fi.\n"
-                             "Insert a card and restart the device.");
-
-        lv_obj_t *h = lv_label_create(b);
-        lv_obj_set_style_text_font(h, &lv_font_montserrat_16, 0);
-        lv_obj_set_style_text_color(h, lv_color_hex(0xFFD0D0), 0);
-        lv_label_set_text(h, "(tap to hide)");
+        make_banner("NO SD CARD", "Default settings: no recording, no EVT, no Wi-Fi.\n"
+                    "Insert a card and restart the device.", banner_cb);
     }
 
     lv_timer_create(refresh_cb, 100, NULL);         // 10 Hz Render
