@@ -61,6 +61,8 @@ Freeze, Clear, REC, Phys/Hex, profile, channel, active mode, Wi-Fi, event trace.
 | microSD card, FAT32, up to 32 GB | recordings and configuration | |
 | USB-C power supply 5 V, **at least 800 mA** | power **and** flashing via the connector labelled **"USB"** (not "USB TO UART"); the tracer draws up to about 0.7 A, see [Power supply](#power-supply) | |
 
+Cards formatted with exFAT (usual above 32 GB) are not supported; the tracer then shows "NO SD CARD".
+
 Tip: if possible, format the card with the official SD Memory Card Formatter of the SD Association (https://www.sdcard.org/downloads/formatter/) before first use.
 An expensive card is not needed: inexpensive brand cards of the class UHS-I U1 / Class 10 (tested with SanDisk Ultra and Intenso Premium, 32 GB) recorded both channels without loss (Classic CAN).
 
